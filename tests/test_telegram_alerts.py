@@ -118,3 +118,30 @@ def test_alert_lateness_setting_is_loaded():
     config = build_telegram_config({"telegram_alert_lateness_minutes": 90}, environ={})
 
     assert config["alert_lateness_minutes"] == 90
+
+
+def test_reminder_history_suppresses_previously_sent_primary_and_followup():
+    now = datetime(2026, 9, 8, 9, 12, tzinfo=MOUNTAIN)
+    reminder = {
+        "reminder_id": "reminder-1",
+        "text": "Call school",
+        "status": "active",
+        "remind_date": date(2026, 9, 8),
+        "remind_time": time(9, 0),
+    }
+    history = {
+        "reminder:reminder-1:2026-09-08:primary": now.isoformat(),
+        "reminder:reminder-1:2026-09-08:followup": now.isoformat(),
+    }
+
+    alerts = collect_due_alerts(
+        tasks=[],
+        reminders=[reminder],
+        morning_checkins={},
+        nightly_reflections={},
+        history=history,
+        config=alert_config(),
+        now_value=now,
+    )
+
+    assert not any(alert["key"].startswith("reminder:reminder-1:") for alert in alerts)

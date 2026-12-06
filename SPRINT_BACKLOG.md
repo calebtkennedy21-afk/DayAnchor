@@ -6,9 +6,10 @@ Primary objective: Improve app speed and maintainability immediately by shipping
 
 ## UX-03A/UX-03B Focused Reliability Release (2026-12-05)
 
-Baseline: production `origin/main` at `3200dc9`; implementation is isolated on
-`ux-03-focused-reliability`. No changes were made to broader development
-branches, production configuration, or the database schema.
+Baseline: production `origin/main` at `3200dc9`. UX-03A was committed as
+`fb66fae` and verified on remote `main` and in the successful Railway
+production deployment on 2026-12-06. The web root and Streamlit health
+endpoint returned HTTP 200.
 
 - **Reminder visibility — implemented:** the Planner's daily overview returned
   before rendering the existing reminder inbox, leaving reminders only in
@@ -20,19 +21,36 @@ branches, production configuration, or the database schema.
   drafts were lost when navigating away and returning; saved notes remained
   available in the offline reproduction. Drafts now persist in session state
   across page changes and remain saveable/resettable as before.
-- **Notification delivery — no production change:** the supplied context says
-  the scheduler was disabled, which would stop background checks. The code
-  starts it only when `ALERT_SCHEDULER_ENABLED` is true (default true), but
-  live production variables were not available for read-only verification.
-  Activation remains unapproved: each scheduler run may roll over tasks by
-  default before checking Telegram enablement, and it polls Telegram updates
-  when token and chat ID are configured. App and scheduler history updates also
-  lack an atomic cross-process claim, so concurrent duplicate sends have not
-  been ruled out. Keep the scheduler unchanged until production settings and
-  these side effects are explicitly reviewed.
+- **UX-03A notification inspection:** Railway production has no `ALERT_*` or
+  `TELEGRAM_*` service variables. Since `start.sh` defaults
+  `ALERT_SCHEDULER_ENABLED` to true, the scheduler is started by the deployed
+  launcher; recent service logs showed Streamlit startup, no scheduler-disabled
+  message, and no scheduler/database failure. Telegram's persisted app-setting
+  toggle and credentials were not read from the database, so actual outbound
+  enablement is not confirmed.
 - **Validation:** the focused Planner module passed 20 tests; the complete
   regression suite passed 152 tests. Regressions cover reminder
   grouping/rendering and note-draft navigation.
+
+## UX-03B Scheduler and Telegram Safety Correction (2026-12-06)
+
+Production behavior traced to `alert_scheduler.run_once`: task rollover runs
+before the Telegram-enabled check and defaults on through `autopilot` settings.
+With Telegram enabled and bot credentials present, the worker also polls and
+processes inbound commands. Existing controls do not independently enable
+outbound reminders while keeping both behaviors off.
+
+- **Implemented on `ux-03b-notification-safety`, not deployed:** outbound alert
+  dispatch remains controlled by existing Telegram settings. Background task
+  rollover now additionally requires `ALERT_SCHEDULER_ROLLOVER_ENABLED=true`;
+  Telegram inbound command polling requires
+  `TELEGRAM_INBOUND_COMMANDS_ENABLED=true`. Both are opt-in and default off.
+- Existing per-alert history keys suppress repeats after successful sends.
+  The web app and scheduler still have no atomic cross-process send claim, so
+  simultaneous checks can race and duplicate a notification. Closing that
+  race would require a separate durable coordination change and is not included.
+- **Validation:** focused scheduler and Telegram-history tests passed (11);
+  the complete regression suite passed (156).
 
 ## Future consideration: Daily Activity History
 

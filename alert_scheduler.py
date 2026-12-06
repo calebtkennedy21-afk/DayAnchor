@@ -20,6 +20,10 @@ import telegram_inbox
 STOP_REQUESTED = False
 
 
+def _environment_enabled(name):
+    return str(os.getenv(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _normalize_database_url(raw_url):
     return str(raw_url or "").strip()
 
@@ -234,19 +238,24 @@ def run_once(connection=None):
             timezone = ZoneInfo("America/Denver")
         now_local = datetime.now(timezone)
 
-        rolled_over = run_autopilot_rollover(connection, tasks, settings, now_local, notify=bool(config.get("enabled")))
+        rolled_over = 0
+        if _environment_enabled("ALERT_SCHEDULER_ROLLOVER_ENABLED"):
+            rolled_over = run_autopilot_rollover(
+                connection, tasks, settings, now_local, notify=bool(config.get("enabled"))
+            )
 
         if not config.get("enabled"):
             return {"skipped": True, "reason": "Telegram alerts disabled.", "rolled_over": rolled_over}
 
         inbox_result = {"handled": 0, "ignored": 0, "error": ""}
         if config.get("bot_token") and config.get("chat_id"):
-            inbox_result = telegram_inbox.process_updates(connection, config, settings, now_local)
-            if inbox_result["error"]:
-                print(f"Telegram inbox: {inbox_result['error']}", flush=True)
+            if _environment_enabled("TELEGRAM_INBOUND_COMMANDS_ENABLED"):
+                inbox_result = telegram_inbox.process_updates(connection, config, settings, now_local)
+                if inbox_result["error"]:
+                    print(f"Telegram inbox: {inbox_result['error']}", flush=True)
+                # Replies may have moved tasks, so alerts should see current data.
+                tasks, _ = load_state(connection)
             telegram_inbox.flush_pending_notifications(connection, config, settings, now_local)
-            # Replies may have moved tasks, so alerts should see current data.
-            tasks, _ = load_state(connection)
 
         history = telegram_alerts.prune_alert_history(settings.get("telegram_alert_history") or {}, now_value=now_local)
         family_items = _expand_family_items(settings.get("family_schedule_items") or [], now_local.date())
