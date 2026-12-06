@@ -29,6 +29,7 @@ def _daily_overview(
     workspace="Balanced",
     lead_followups=(),
     personal_goal_summary=None,
+    reminders=(),
 ):
     return build_planner_daily_overview(
         tasks,
@@ -38,6 +39,7 @@ def _daily_overview(
         _attention_key,
         lead_followups=lead_followups,
         personal_goal_summary=personal_goal_summary,
+        reminders=reminders,
     )
 
 
@@ -202,6 +204,26 @@ def test_empty_or_session_only_inputs_produce_stable_empty_overview():
     assert overview["upcoming_family"] == []
 
 
+def test_active_reminders_are_grouped_by_overdue_due_upcoming_and_anytime():
+    reminders = [
+        {"reminder_id": "overdue", "text": "Late item", "status": "active", "remind_date": TODAY - timedelta(days=1)},
+        {"reminder_id": "due", "text": "Due today", "status": "active", "remind_date": TODAY},
+        {"reminder_id": "upcoming", "text": "Coming up", "status": "active", "remind_date": TODAY + timedelta(days=2)},
+        {"reminder_id": "anytime", "text": "No date", "status": "active"},
+        {"reminder_id": "dismissed", "text": "Dismissed", "status": "dismissed", "remind_date": TODAY},
+    ]
+
+    overview = _daily_overview(reminders=reminders)
+    grouped = overview["reminders"]
+
+    assert [item["reminder_id"] for item in grouped["overdue"]] == ["overdue"]
+    assert [item["reminder_id"] for item in grouped["due_today"]] == ["due"]
+    assert [item["reminder_id"] for item in grouped["upcoming"]] == ["upcoming"]
+    assert [item["reminder_id"] for item in grouped["anytime"]] == ["anytime"]
+    assert sum(map(len, grouped.values())) == 4
+    assert len(reminders) == 5
+
+
 def test_duplicate_tasks_and_family_occurrences_are_not_repeated():
     task = _task(1, "Clinic", "Same task", scheduled_date=TODAY, scheduled_time=time(9, 0))
     family_item = {
@@ -303,6 +325,26 @@ def test_daily_view_displays_timed_and_untimed_schedule_and_existing_navigation(
         ("Personal", "Personal"),
     )
     assert streamlit.buttons == [f"Open {label}" for label, _ in PLANNER_DAILY_NAVIGATION]
+
+
+def test_daily_view_displays_existing_reminders_by_due_state():
+    streamlit = _FakeStreamlit()
+    overview = _daily_overview(
+        reminders=[
+            {"reminder_id": "overdue", "text": "Late item", "category": "Personal", "status": "active", "remind_date": TODAY - timedelta(days=1)},
+            {"reminder_id": "due", "text": "Call clinic", "category": "Clinic", "status": "active", "remind_date": TODAY},
+            {"reminder_id": "upcoming", "text": "Coming up", "category": "Family", "status": "active", "remind_date": TODAY + timedelta(days=2)},
+        ],
+    )
+
+    render_planner_daily_overview(overview, TODAY, "planner_daily", st_module=streamlit)
+
+    assert any("Overdue reminders" in line for line in streamlit.output)
+    assert any("Due today" in line for line in streamlit.output)
+    assert any("Upcoming reminders" in line for line in streamlit.output)
+    assert sum("Late item" in line for line in streamlit.output) == 1
+    assert sum("Call clinic" in line for line in streamlit.output) == 1
+    assert sum("Coming up" in line for line in streamlit.output) == 1
 
 
 def test_no_schedule_renders_explicit_empty_state():
@@ -436,12 +478,54 @@ def test_real_planner_renders_daily_overview_and_navigation_offline(monkeypatch)
     source = Path(__file__).resolve().parents[1] / "streamlit_app.py"
     app = AppTest.from_file(str(source), default_timeout=30)
     app.session_state["current_page"] = "Planner"
+    app.session_state["app_settings"] = {
+        "quick_reminders": [
+            {
+                "reminder_id": "planner-visible-reminder",
+                "text": "Planner reminder smoke test",
+                "status": "active",
+                "remind_date": date(2100, 1, 1),
+            }
+        ]
+    }
     app.run()
     assert not app.exception
     assert any(item.label == "Planner workspace" for item in app.selectbox)
     assert any("Today ·" in item.value for item in app.markdown)
+    assert any("Planner reminder smoke test" in item.value for item in app.markdown)
     assert any(item.label == "Detailed overview and quick actions" for item in app.expander)
 
     app.button(key="planner_system_overview_daily_daily_open_schedule").click().run()
     assert not app.exception
     assert app.session_state["current_page"] == "Schedule"
+
+
+def test_unsaved_overview_note_draft_survives_page_navigation(monkeypatch):
+    for name in (
+        "DATABASE_URL", "DATABASE_PUBLIC_URL", "PGHOST", "PGPORT", "PGUSER",
+        "PGPASSWORD", "PGDATABASE", "OPENAI_API_KEY", "NEWSAPI_KEY",
+        "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_ALERTS_ENABLED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    def blocked_network(*args, **kwargs):
+        raise OSError("Network disabled for local smoke test")
+
+    monkeypatch.setattr(socket.socket, "connect", blocked_network)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked_network)
+    monkeypatch.setattr(socket, "create_connection", blocked_network)
+    source = Path(__file__).resolve().parents[1] / "streamlit_app.py"
+    app = AppTest.from_file(str(source), default_timeout=30)
+    app.session_state["current_page"] = "Overview"
+    app.run()
+    assert not app.exception
+
+    notes_key = "overview_personal_notes_notes_input"
+    app.text_area(key=notes_key).set_value("Draft retained across navigation").run()
+    app.session_state["current_page"] = "Planner"
+    app.run()
+    app.session_state["current_page"] = "Overview"
+    app.run()
+
+    assert not app.exception
+    assert app.text_area(key=notes_key).value == "Draft retained across navigation"

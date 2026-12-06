@@ -26,6 +26,7 @@ Current capabilities include:
 - Optional scheduling with date, time, and estimated duration.
 - Optional quick-capture autopilot can auto-place unscheduled high-priority tasks into the next open planning slot.
 - Upcoming schedule panel for planned work blocks.
+- Planner's daily overview shows active quick reminders grouped as overdue, due today, upcoming, or no date; reminders continue to use existing records and are managed in Notifications.
 - Sidebar data controls for DB health and one-click sample task seeding.
 - AI Planner panel to generate a prioritized daily plan from your current tasks.
 - One-click `Add Suggested Tasks` action to insert AI-generated tasks into your board.

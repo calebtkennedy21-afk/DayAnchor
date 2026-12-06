@@ -262,6 +262,7 @@ def build_planner_daily_overview(
     attention_sort_key_fn,
     lead_followups=(),
     personal_goal_summary=None,
+    reminders=(),
 ):
     def task_identity(task):
         task_id = task.get("id")
@@ -420,6 +421,35 @@ def build_planner_daily_overview(
 
     goal_summary = personal_goal_summary or {}
     goal = goal_summary.get("streak_leader") if workspace_context in {"Personal", "Balanced"} else None
+    active_reminders = [
+        item
+        for item in (reminders or [])
+        if isinstance(item, dict) and str(item.get("status") or "active").lower() == "active"
+    ]
+    active_reminders.sort(
+        key=lambda item: (
+            item.get("remind_date") or date.max,
+            item.get("remind_time") or time(23, 59),
+            str(item.get("text") or "").lower(),
+        )
+    )
+    reminder_groups = {
+        "overdue": [],
+        "due_today": [],
+        "upcoming": [],
+        "anytime": [],
+    }
+    for reminder in active_reminders:
+        remind_date = reminder.get("remind_date")
+        if not remind_date:
+            reminder_groups["anytime"].append(reminder)
+        elif remind_date < today:
+            reminder_groups["overdue"].append(reminder)
+        elif remind_date == today:
+            reminder_groups["due_today"].append(reminder)
+        else:
+            reminder_groups["upcoming"].append(reminder)
+
     return {
         "workspace": workspace_context,
         "commitments": commitments,
@@ -429,6 +459,7 @@ def build_planner_daily_overview(
         "lead_followups": due_followups,
         "upcoming_family": upcoming_family[:3],
         "personal_goal": goal,
+        "reminders": reminder_groups,
     }
 
 
@@ -542,6 +573,39 @@ def render_planner_daily_overview(
                     f"{item['start_date']} · {when}"
                 )
 
+    reminder_groups = daily_overview.get("reminders") or {}
+    reminder_labels = (
+        ("overdue", "Overdue reminders"),
+        ("due_today", "Due today"),
+        ("upcoming", "Upcoming reminders"),
+        ("anytime", "No date"),
+    )
+    st_module.markdown("**Quick reminders**")
+    visible_reminder_count = 0
+    for group_key, label in reminder_labels:
+        reminders = reminder_groups.get(group_key) or []
+        if not reminders:
+            continue
+        visible_reminder_count += len(reminders)
+        st_module.markdown(f"**{label}**")
+        for reminder in reminders[:5]:
+            remind_date = reminder.get("remind_date")
+            remind_time = reminder.get("remind_time")
+            when = "Anytime"
+            if remind_date and remind_time:
+                when = f"{remind_date} at {remind_time.strftime('%I:%M %p').lstrip('0')}"
+            elif remind_date:
+                when = str(remind_date)
+            st_module.write(
+                f"{reminder.get('text') or 'Untitled reminder'} · "
+                f"{reminder.get('category') or 'General'} · {when}"
+            )
+        if len(reminders) > 5:
+            st_module.caption(f"{len(reminders) - 5} more {label.lower()} listed in Notifications.")
+    if not visible_reminder_count:
+        st_module.caption("No active reminders.")
+    st_module.caption("Manage reminders in Notifications.")
+
     action_columns = st_module.columns(5)
     for column, (label, page_name) in zip(action_columns, PLANNER_DAILY_NAVIGATION):
         with column:
@@ -639,6 +703,11 @@ def render_overview_control_tower(
             deps["task_attention_sort_key"],
             lead_followups=lead_followups,
             personal_goal_summary=personal_goal_summary,
+            reminders=(
+                deps["normalize_quick_reminders"](app_settings.get("quick_reminders") or [])
+                if deps.get("normalize_quick_reminders")
+                else app_settings.get("quick_reminders") or []
+            ),
         )
         render_planner_daily_overview(
             daily_summary, today, panel_key=f"{panel_key}_daily", st_module=st_module

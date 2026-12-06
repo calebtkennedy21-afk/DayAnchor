@@ -175,8 +175,20 @@ def run_app(context, st_module=st):
         st_module.markdown('<div class="panel">', unsafe_allow_html=True)
         st_module.markdown(f'<div class="panel-title"><h3>{title}</h3><span>{subtitle}</span></div>', unsafe_allow_html=True)
         notes_state_key = f"{panel_key}_notes_input"
-        if notes_state_key not in st_module.session_state:
-            st_module.session_state[notes_state_key] = app_settings.get(setting_key, "")
+        notes_draft_key = f"saved_notes_draft_{setting_key}"
+        notes_draft_dirty_key = f"{notes_draft_key}_dirty"
+        notes_value = (
+            st_module.session_state.get(notes_draft_key, "")
+            if st_module.session_state.get(notes_draft_dirty_key)
+            else app_settings.get(setting_key, "")
+        )
+        st_module.session_state[notes_state_key] = notes_value
+
+        def remember_notes_draft():
+            st_module.session_state[notes_draft_key] = str(
+                st_module.session_state.get(notes_state_key) or ""
+            )
+            st_module.session_state[notes_draft_dirty_key] = True
 
         st_module.text_area(
             "",
@@ -184,22 +196,27 @@ def run_app(context, st_module=st):
             height=220,
             placeholder=help_text,
             label_visibility="collapsed",
+            on_change=remember_notes_draft,
         )
         save_col, reset_col = st_module.columns([1, 1])
         with save_col:
             if st_module.button("Save notes", key=f"{panel_key}_save_notes", type="secondary", use_container_width=True):
+                notes_value = str(st_module.session_state.get(notes_state_key) or "").strip()
                 app_settings = save_app_settings(
                     {
                         **app_settings,
-                        setting_key: st_module.session_state.get(notes_state_key, "").strip(),
+                        setting_key: notes_value,
                         updated_key: datetime.now(MOUNTAIN_TIMEZONE).strftime("%Y-%m-%d %H:%M MT"),
                     }
                 )
+                st_module.session_state[notes_draft_key] = notes_value
+                st_module.session_state[notes_draft_dirty_key] = False
                 st_module.success("Notes saved.")
                 st_module.rerun()
         with reset_col:
             if st_module.button("Reset to saved", key=f"{panel_key}_reset_notes", use_container_width=True):
-                st_module.session_state[notes_state_key] = app_settings.get(setting_key, "")
+                st_module.session_state[notes_draft_key] = app_settings.get(setting_key, "")
+                st_module.session_state[notes_draft_dirty_key] = False
                 st_module.rerun()
 
         updated_at = app_settings.get(updated_key)

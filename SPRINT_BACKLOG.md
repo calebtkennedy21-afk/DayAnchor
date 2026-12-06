@@ -4,6 +4,36 @@ Owner: DayAnchor Team
 Date: 2026-07-07  
 Primary objective: Improve app speed and maintainability immediately by shipping architecture split and feature flags first.
 
+## UX-03A/UX-03B Focused Reliability Release (2026-12-05)
+
+Baseline: production `origin/main` at `3200dc9`; implementation is isolated on
+`ux-03-focused-reliability`. No changes were made to broader development
+branches, production configuration, or the database schema.
+
+- **Reminder visibility — implemented:** the Planner's daily overview returned
+  before rendering the existing reminder inbox, leaving reminders only in
+  collapsed overview details and Notifications. It now displays existing active
+  reminders grouped as overdue, due today, upcoming, or undated. It does not
+  create or alter reminder records.
+- **Overview notes — implemented for reproduced navigation loss:** Streamlit
+  removes widget-bound state when a page is no longer rendered. Unsaved note
+  drafts were lost when navigating away and returning; saved notes remained
+  available in the offline reproduction. Drafts now persist in session state
+  across page changes and remain saveable/resettable as before.
+- **Notification delivery — no production change:** the supplied context says
+  the scheduler was disabled, which would stop background checks. The code
+  starts it only when `ALERT_SCHEDULER_ENABLED` is true (default true), but
+  live production variables were not available for read-only verification.
+  Activation remains unapproved: each scheduler run may roll over tasks by
+  default before checking Telegram enablement, and it polls Telegram updates
+  when token and chat ID are configured. App and scheduler history updates also
+  lack an atomic cross-process claim, so concurrent duplicate sends have not
+  been ruled out. Keep the scheduler unchanged until production settings and
+  these side effects are explicitly reviewed.
+- **Validation:** the focused Planner module passed 20 tests; the complete
+  regression suite passed 152 tests. Regressions cover reminder
+  grouping/rendering and note-draft navigation.
+
 ## Future consideration: Daily Activity History
 
 - Retain history for deleted or reopened items and alert acknowledgements; older
