@@ -87,12 +87,12 @@ Setup:
 
 Notes:
 
-- While the app is open, DayAnchor automatically runs Telegram alert checks at the configured interval.
-- The container also runs a separate alert scheduler by default, so alerts continue while nobody is viewing the Streamlit app.
+- The background scheduler is the only automatic Telegram alert checker, so alerts can continue while nobody is viewing the Streamlit app. Manual test messages and manual alert checks remain available in Notifications.
 - Set `ALERT_SCHEDULER_ENABLED=false` to disable it, or adjust `ALERT_SCHEDULER_INTERVAL_SECONDS` (default: 60).
 - Scheduled task rollover is a separate opt-in: set `ALERT_SCHEDULER_ROLLOVER_ENABLED=true` to allow the background scheduler to roll overdue scheduled tasks forward. It is disabled by default.
 - Telegram inbound commands are a separate opt-in: set `TELEGRAM_INBOUND_COMMANDS_ENABLED=true` to poll and process replies. It is disabled by default; outbound alerts continue to use the Telegram Alerts setting.
 - The scheduler requires the same Postgres `DATABASE_URL` or `DATABASE_PUBLIC_URL` and Telegram variables as the app.
+- Telegram alerts are enabled when either the saved Settings toggle or `TELEGRAM_ALERTS_ENABLED` is true; setting the environment variable to false does not override an enabled saved toggle.
 
 ## Railway Troubleshooting
 

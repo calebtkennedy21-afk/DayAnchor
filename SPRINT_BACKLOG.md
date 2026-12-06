@@ -21,13 +21,12 @@ endpoint returned HTTP 200.
   drafts were lost when navigating away and returning; saved notes remained
   available in the offline reproduction. Drafts now persist in session state
   across page changes and remain saveable/resettable as before.
-- **UX-03A notification inspection:** Railway production has no `ALERT_*` or
-  `TELEGRAM_*` service variables. Since `start.sh` defaults
-  `ALERT_SCHEDULER_ENABLED` to true, the scheduler is started by the deployed
-  launcher; recent service logs showed Streamlit startup, no scheduler-disabled
-  message, and no scheduler/database failure. Telegram's persisted app-setting
-  toggle and credentials were not read from the database, so actual outbound
-  enablement is not confirmed.
+- **UX-03A notification inspection:** Railway's variable JSON is a flat
+  key/value object; the earlier report that the relevant variables were absent
+  was incorrect. Production has `ALERT_SCHEDULER_ENABLED=false` and
+  `TELEGRAM_ALERTS_ENABLED=false`, while the saved Telegram alert preference is
+  enabled and credentials are present. Either enablement source being true is
+  sufficient for Telegram; the disabled scheduler prevents background checks.
 - **Validation:** the focused Planner module passed 20 tests; the complete
   regression suite passed 152 tests. Regressions cover reminder
   grouping/rendering and note-draft navigation.
@@ -40,7 +39,7 @@ With Telegram enabled and bot credentials present, the worker also polls and
 processes inbound commands. Existing controls do not independently enable
 outbound reminders while keeping both behaviors off.
 
-- **Implemented on `ux-03b-notification-safety`, not deployed:** outbound alert
+- **Deployed as `e094400`:** outbound alert
   dispatch remains controlled by existing Telegram settings. Background task
   rollover now additionally requires `ALERT_SCHEDULER_ROLLOVER_ENABLED=true`;
   Telegram inbound command polling requires
@@ -51,6 +50,17 @@ outbound reminders while keeping both behaviors off.
   race would require a separate durable coordination change and is not included.
 - **Validation:** focused scheduler and Telegram-history tests passed (11);
   the complete regression suite passed (156).
+
+## UX-03C Single Automatic Notification Path (2026-12-06)
+
+- Implemented on `ux-03c-single-dispatch`: app rerenders no longer dispatch
+  Telegram alerts automatically. The background scheduler is the sole
+  automatic path; manual test messages and manual alert checks are retained.
+- Scheduler activation and live delivery validation remain pending deployment.
+  A manual alert check can still overlap the scheduler; existing history does
+  not provide an atomic cross-process send claim.
+- **Validation:** focused navigation, notification, scheduler and Telegram
+  tests passed (25); the complete regression suite passed (159).
 
 ## Future consideration: Daily Activity History
 

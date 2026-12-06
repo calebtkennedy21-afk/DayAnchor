@@ -256,6 +256,34 @@ def test_all_existing_task_and_telegram_buttons_are_rendered(renderer):
     assert expected <= st.buttons
 
 
+def test_manual_telegram_test_message_remains_available(renderer):
+    render, namespace = renderer
+    send = Mock(return_value=(True, ""))
+    namespace["telegram_alerts"] = SimpleNamespace(
+        build_telegram_config=lambda *args: {
+            "enabled": True,
+            "bot_token": "configured",
+            "chat_id": "configured",
+        },
+        send_telegram_message=send,
+    )
+
+    st = render([], clicked="notifications_page_telegram_test")
+
+    send.assert_called_once()
+    assert "Telegram test message sent." in st.messages
+
+
+def test_manual_alert_check_remains_available(renderer):
+    render, namespace = renderer
+    dispatch = Mock(return_value={"skipped": False, "sent_count": 0, "queued_count": 0, "failed": []})
+    namespace["dispatch_telegram_alerts"] = dispatch
+
+    render([], clicked="notifications_page_telegram_run_now")
+
+    dispatch.assert_called_once_with([], {}, force=True)
+
+
 def test_real_streamlit_rerenders_overlapping_alerts_and_runs_task_action():
     script = """
 import ast

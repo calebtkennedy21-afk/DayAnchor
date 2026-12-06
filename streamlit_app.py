@@ -15813,7 +15813,6 @@ app_bootstrap.run_app(
         "overview_runtime_settings": overview_runtime_settings,
         "add_task": add_task,
         "capture_task_from_quick_entry": capture_task_from_quick_entry,
-        "dispatch_telegram_alerts": dispatch_telegram_alerts,
         "render_overview_control_tower": render_overview_control_tower,
         "render_add_task_panel": render_add_task_panel,
         "render_personal_focus_panel": render_personal_focus_panel,

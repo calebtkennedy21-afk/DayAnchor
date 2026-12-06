@@ -2,7 +2,9 @@ from copy import deepcopy
 from datetime import date, time, timedelta
 from pathlib import Path
 import socket
+from unittest.mock import Mock
 
+import telegram_alerts
 from page_sections import (
     PLANNER_DAILY_NAVIGATION,
     build_planner_daily_overview,
@@ -498,6 +500,34 @@ def test_real_planner_renders_daily_overview_and_navigation_offline(monkeypatch)
     app.button(key="planner_system_overview_daily_daily_open_schedule").click().run()
     assert not app.exception
     assert app.session_state["current_page"] == "Schedule"
+
+
+def test_app_navigation_never_automatically_dispatches_telegram_alerts(monkeypatch):
+    for name in (
+        "DATABASE_URL", "DATABASE_PUBLIC_URL", "PGHOST", "PGPORT", "PGUSER",
+        "PGPASSWORD", "PGDATABASE", "OPENAI_API_KEY", "NEWSAPI_KEY",
+        "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_ALERTS_ENABLED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    def blocked_network(*args, **kwargs):
+        raise OSError("Network disabled for local smoke test")
+
+    monkeypatch.setattr(socket.socket, "connect", blocked_network)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked_network)
+    monkeypatch.setattr(socket, "create_connection", blocked_network)
+    collect = Mock(return_value=[])
+    monkeypatch.setattr(telegram_alerts, "collect_due_alerts", collect)
+    source = Path(__file__).resolve().parents[1] / "streamlit_app.py"
+    app = AppTest.from_file(str(source), default_timeout=30)
+    app.session_state["current_page"] = "Planner"
+    app.session_state["app_settings"] = {"telegram_alerts_enabled": True}
+    app.run()
+    app.session_state["current_page"] = "Overview"
+    app.run()
+
+    assert not app.exception
+    collect.assert_not_called()
 
 
 def test_unsaved_overview_note_draft_survives_page_navigation(monkeypatch):
