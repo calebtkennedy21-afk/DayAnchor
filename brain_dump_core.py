@@ -141,7 +141,7 @@ def parse_brain_dump(text, today=None, defaults=None):
 def is_repeated_capture(raw_text, entries, now):
     normalized = str(raw_text or "").strip().casefold()
     for entry in entries:
-        if str(entry.get("raw_text") or "").strip().casefold() != normalized:
+        if str(entry.get("original_text") or entry.get("raw_text") or "").strip().casefold() != normalized:
             continue
         if str(entry.get("status") or "new") == "new":
             return True
@@ -156,3 +156,30 @@ def is_repeated_capture(raw_text, entries, now):
         if timedelta(0) <= now - created <= timedelta(minutes=5):
             return True
     return False
+
+
+def remaining_brain_dump_text(raw_text, excerpts):
+    """Remove only distinct, non-overlapping accepted source excerpts."""
+    raw = str(raw_text or "")
+    ranges = []
+    for excerpt in excerpts:
+        if not isinstance(excerpt, str) or not excerpt:
+            raise ValueError("A suggestion has no source excerpt.")
+        start = 0
+        while True:
+            start = raw.find(excerpt, start)
+            if start < 0:
+                raise ValueError("Suggestions overlap or no longer match their source.")
+            end = start + len(excerpt)
+            if all(end <= left or start >= right for left, right in ranges):
+                ranges.append((start, end))
+                break
+            start += 1
+    chars = list(raw)
+    for start, end in ranges:
+        chars[start:end] = " " * (end - start)
+    remainder = re.sub(r"\s+", " ", "".join(chars)).strip(" \t\r\n,;:-")
+    remainder = re.sub(r"^(?:(?:and|or|then)\b[\s,;:-]*)+", "", remainder, flags=re.IGNORECASE)
+    if not re.sub(r"\b(?:and|or|then)\b|[\W_]+", "", remainder, flags=re.IGNORECASE):
+        return ""
+    return remainder

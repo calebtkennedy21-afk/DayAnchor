@@ -178,3 +178,30 @@ def test_failed_ai_call_is_explicit_and_does_not_change_entries():
     assert not triage
     assert "failed" in error
     assert ENTRIES[0]["status"] == "new"
+
+
+def test_model_response_without_source_excerpt_stays_in_inbox():
+    entries = [{"dump_id": "one", "raw_text": "Call clinic and buy milk", "status": "new"}]
+    payload = {"triage": [{"dump_id": "one", "item_type": "task", "title": "Call clinic", "category": "Clinic"}]}
+    (triage, warning), _ = run_ai(entries, json.dumps(payload))
+    assert not triage
+    assert "incomplete" in warning
+    assert entries[0]["status"] == "new"
+
+
+def test_processing_limit_keeps_omitted_entries_and_oversized_paragraph():
+    entries = [{"dump_id": f"id_{i}", "raw_text": f"Task {i}", "status": "new"} for i in range(31)]
+    items = [{"dump_id": f"id_{i}", "source_text": f"Task {i}", "item_type": "task",
+              "title": f"Task {i}", "category": "Personal"} for i in range(30)]
+    (triage, warning), _ = run_ai(entries, json.dumps({"triage": items}))
+    assert len(triage) == 30
+    assert "30" in warning
+    assert entries[30]["status"] == "new"
+    raw = " ".join(f"Item{i}" for i in range(31))
+    entry = [{"dump_id": "one", "raw_text": raw, "status": "new"}]
+    items = [{"dump_id": "one", "source_text": f"Item{i}", "item_type": "task",
+              "title": f"Item{i}", "category": "Personal"} for i in range(31)]
+    (triage, warning), _ = run_ai(entry, json.dumps({"triage": items}))
+    assert not triage
+    assert "incomplete" in warning
+    assert entry[0]["raw_text"] == raw and entry[0]["status"] == "new"

@@ -1,6 +1,8 @@
 from datetime import date, datetime, time, timedelta, timezone
 
-from brain_dump_core import is_repeated_capture, parse_brain_dump, parse_brain_dump_line
+import pytest
+
+from brain_dump_core import is_repeated_capture, parse_brain_dump, parse_brain_dump_line, remaining_brain_dump_text
 
 
 def test_parse_brain_dump_line_classifies_and_extracts_task_metadata():
@@ -48,3 +50,11 @@ def test_duplicate_capture_window_does_not_block_old_converted_thoughts():
     assert not is_repeated_capture("Buy milk", [entry], now + timedelta(minutes=6))
     entry["status"] = "new"
     assert is_repeated_capture("Buy milk", [entry], now + timedelta(days=1))
+
+
+def test_remaining_text_removes_only_nonoverlapping_accepted_excerpts():
+    assert remaining_brain_dump_text("Call clinic and buy milk", ["Call clinic"]) == "buy milk"
+    assert remaining_brain_dump_text("Call clinic and buy milk", ["Call clinic", "buy milk"]) == ""
+    assert remaining_brain_dump_text("Call twice and Call twice", ["Call twice"]) == "Call twice"
+    with pytest.raises(ValueError):
+        remaining_brain_dump_text("Call clinic", ["Call clinic", "clinic"])

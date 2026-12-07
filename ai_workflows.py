@@ -326,8 +326,7 @@ def generate_brain_dump_triage(
                         "For each item provide source_text as the exact, smallest verbatim excerpt that supports it. "
                         "Choose task, reminder, note, or idea. Follow-ups and delegation candidates are tasks, "
                         "but do not invent an assignee. Use category Personal, Clinic, or Family; use null and "
-                        "needs_confirmation=true if uncertain. Tasks only support Personal or Clinic; "
-                        "do not convert a Family responsibility to Personal without confirmation. "
+                        "needs_confirmation=true if uncertain. Family tasks are stored as Personal with a Family label. "
                         "Use medium as the neutral priority unless urgency is explicit or strongly supported. "
                         "Only set due_date or scheduled_time when explicitly supported by the captured text. "
                         f"Today is {today.isoformat()} ({today.strftime('%A')}); resolve relative dates against it. "
@@ -361,7 +360,6 @@ def generate_brain_dump_triage(
             str(item.get("dump_id") or "")
             for item in raw_items
             if isinstance(item, dict)
-            and raw_counts[str(item.get("dump_id") or "")] > 1
             and not item.get("source_text")
         )
         triage = [item for item in triage if item["dump_id"] not in incomplete]

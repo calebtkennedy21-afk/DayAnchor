@@ -58,14 +58,15 @@ def test_review_corrections_partial_save_and_repeated_reruns(monkeypatch):
     assert tasks[0]["category"] == "Personal"
     assert tasks[0]["due_date"] is None
     entries = app.session_state["app_settings"]["brain_dump_entries"]
-    assert entries[0]["status"] == "ai_converted"
-    assert entries[0]["raw_text"] == "Prepare clinic huddle and buy milk"
+    assert entries[0]["status"] == "new"
+    assert entries[0]["original_text"] == "Prepare clinic huddle and buy milk"
+    assert entries[0]["raw_text"] == "buy milk"
     assert len([item for item in entries if item["status"] == "new"]) == 1
     app.run()
     assert len(app.session_state["tasks"]) == 1
     app.text_area(key="brain_dump_page_draft").set_value("Prepare clinic huddle and buy milk")
     next(button for button in app.button if button.label == "Capture brain dump").click().run()
-    assert len(app.session_state["app_settings"]["brain_dump_entries"]) == 2
+    assert len(app.session_state["app_settings"]["brain_dump_entries"]) == 1
     assert any("last five minutes" in warning.value for warning in app.warning)
     assert not app.session_state["surgical_cases"]
 
@@ -83,7 +84,7 @@ def test_ai_unavailable_keeps_capture_and_marks_basic_parse_for_review(monkeypat
     assert app.session_state["app_settings"]["brain_dump_entries"][0]["raw_text"] == "A thought to review"
 
 
-def test_family_task_requires_explicit_supported_destination(monkeypatch):
+def test_family_task_keeps_legacy_personal_destination(monkeypatch):
     def triage(entries, **kwargs):
         return [{"dump_id": entries[0]["dump_id"], "source_text": "Call about family plans",
                  "item_type": "task", "title": "Call about family plans",
@@ -96,15 +97,94 @@ def test_family_task_requires_explicit_supported_destination(monkeypatch):
     app.button(key="brain_dump_page_analyze").click().run()
     proposal = app.session_state["brain_dump_page_ai_triage"][0]
     key = proposal["_review_id"]
-    assert not app.checkbox(key=f"brain_dump_page_ai_apply_{key}").value
-    app.checkbox(key=f"brain_dump_page_ai_apply_{key}").check()
-    app.button(key="brain_dump_page_apply_ai").click().run()
-    assert any("Family tasks are not supported" in error.value for error in app.error)
-    assert not app.session_state["tasks"]
-    app.selectbox(key=f"brain_dump_page_ai_category_{key}").set_value("Personal")
     app.button(key="brain_dump_page_apply_ai").click().run()
     assert not app.exception
     assert app.session_state["tasks"][0]["category"] == "Personal"
+    assert "[Family]" in app.session_state["tasks"][0]["description"]
+
+
+def test_legacy_family_entry_manual_task_conversion(monkeypatch):
+    app = offline_app(monkeypatch)
+    app.session_state["app_settings"] = {
+        "brain_dump_entries": [{"dump_id": "legacy", "raw_text": "family call",
+                                "title": "call", "item_type": "task",
+                                "category": "Family", "priority": "medium", "status": "new"}]
+    }
+    app.run()
+    app.button(key="brain_dump_page_task_legacy").click().run()
+    assert not app.exception
+    assert app.session_state["tasks"][0]["category"] == "Personal"
+    assert app.session_state["tasks"][0]["description"] == "[Family] family call"
+
+
+def test_omitted_paragraph_content_remains_in_inbox_and_no_repeat(monkeypatch):
+    def triage(entries, **kwargs):
+        assert entries[0]["raw_text"] == "Call clinic and buy milk"
+        return [{"dump_id": entries[0]["dump_id"], "source_text": "Call clinic",
+                 "item_type": "task", "title": "Call clinic", "category": "Clinic", "priority": "medium"}], ""
+
+    monkeypatch.setattr(ai_workflows, "generate_brain_dump_triage", triage)
+    app = offline_app(monkeypatch).run()
+    app.text_area(key="brain_dump_page_draft").set_value("Call clinic and buy milk")
+    next(b for b in app.button if b.label == "Capture brain dump").click().run()
+    app.button(key="brain_dump_page_analyze").click().run()
+    app.button(key="brain_dump_page_apply_ai").click().run()
+    entry = app.session_state["app_settings"]["brain_dump_entries"][0]
+    assert entry["status"] == "new"
+    assert entry["raw_text"] == "buy milk"
+    assert entry["original_text"] == "Call clinic and buy milk"
+    assert any("Call clinic and buy milk" in item.value for item in app.text)
+    app.run()
+    app.button(key=f"brain_dump_page_task_{entry['dump_id']}").click().run()
+    assert [t["title"] for t in app.session_state["tasks"]] == ["Call clinic", "buy milk"]
+    assert app.session_state["app_settings"]["brain_dump_entries"][0]["original_text"] == "Call clinic and buy milk"
+
+
+def test_full_excerpt_requires_final_review_and_can_restore_omission(monkeypatch):
+    def triage(entries, **kwargs):
+        return [{"dump_id": entries[0]["dump_id"], "source_text": entries[0]["raw_text"],
+                 "item_type": "task", "title": "Call clinic", "category": "Clinic", "priority": "medium"}], ""
+
+    monkeypatch.setattr(ai_workflows, "generate_brain_dump_triage", triage)
+    app = offline_app(monkeypatch).run()
+    app.text_area(key="brain_dump_page_draft").set_value("Call clinic and buy milk")
+    next(b for b in app.button if b.label == "Capture brain dump").click().run()
+    app.button(key="brain_dump_page_analyze").click().run()
+    app.button(key="brain_dump_page_apply_ai").click().run()
+    entry = app.session_state["app_settings"]["brain_dump_entries"][0]
+    assert entry["status"] == "ai_review"
+    dump_id = entry["dump_id"]
+    app.text_area(key=f"brain_dump_page_remaining_{dump_id}").set_value("buy milk")
+    app.button(key=f"brain_dump_page_finish_{dump_id}").click().run()
+    entry = app.session_state["app_settings"]["brain_dump_entries"][0]
+    assert entry["status"] == "new"
+    assert entry["raw_text"] == "buy milk"
+    assert entry["original_text"] == "Call clinic and buy milk"
+    assert len(app.session_state["tasks"]) == 1
+
+
+def test_reanalysis_receives_only_unprocessed_content(monkeypatch):
+    seen = []
+
+    def triage(entries, **kwargs):
+        raw = entries[0]["raw_text"]
+        seen.append(raw)
+        excerpt = "Call clinic" if len(seen) == 1 else "buy milk"
+        return [{"dump_id": entries[0]["dump_id"], "source_text": excerpt,
+                 "item_type": "task", "title": excerpt, "category": "Personal", "priority": "medium"}], ""
+
+    monkeypatch.setattr(ai_workflows, "generate_brain_dump_triage", triage)
+    app = offline_app(monkeypatch).run()
+    app.text_area(key="brain_dump_page_draft").set_value("Call clinic and buy milk")
+    next(b for b in app.button if b.label == "Capture brain dump").click().run()
+    app.button(key="brain_dump_page_analyze").click().run()
+    app.button(key="brain_dump_page_apply_ai").click().run()
+    app.button(key="brain_dump_page_analyze").click().run()
+    app.button(key="brain_dump_page_apply_ai").click().run()
+    assert not app.exception
+    assert seen == ["Call clinic and buy milk", "buy milk"]
+    assert [t["title"] for t in app.session_state["tasks"]] == ["Call clinic", "buy milk"]
+    assert app.session_state["app_settings"]["brain_dump_entries"][0]["original_text"] == "Call clinic and buy milk"
 
 
 def test_capture_save_failure_keeps_draft():

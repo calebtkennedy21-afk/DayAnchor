@@ -4,6 +4,25 @@ Owner: DayAnchor Team
 Date: 2026-07-07  
 Primary objective: Improve app speed and maintainability immediately by shipping architecture split and feature flags first.
 
+## UX-04A Final Release Corrections (2026-12-07)
+
+- Accepted source excerpts are removed from the unprocessed text, while the
+  complete original remains available in the original-review section. When
+  excerpts cover the entire input, the original stays flagged for final review
+  so omitted content can be returned to the inbox without repeating accepted
+  tasks. Invalid and overlapping excerpts are rejected.
+- Legacy Family task conversion again writes a Personal task with the Family
+  label, preserving the existing task destinations.
+- A new local-only PostgreSQL 16 instance was initialized using installed
+  binaries, a private Unix socket, and synthetic records. Actual database
+  checks passed for task-and-inbox commit, failures of each write, rollback,
+  retry, concurrent acceptance and stale replay, and existing record retention.
+  The disposable instance and its data were removed; the unidentified system
+  cluster was not started or modified.
+- The complete regression suite passed 181 tests. Real-model classification
+  quality remains for normal user acceptance testing. Deployment is pending
+  the authorized push and production health verification.
+
 ## UX-04A Intelligent Brain Dump (isolated branch, not deployed)
 
 Production baseline: `origin/main` at `a1e878d`. The existing parser assigned

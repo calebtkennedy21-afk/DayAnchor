@@ -56,16 +56,17 @@ Current capabilities include:
 Capture lines or a paragraph, then choose **Analyze inbox with AI**. Review the
 proposed tasks, reminders, notes, and ideas by workspace and type before
 applying them. Edit the title, workspace, type, priority, date, and time in
-review. Uncertain suggestions and possible duplicates are unchecked. An
-unselected suggestion from a partly accepted paragraph remains in the inbox.
-The original captured text remains in the stored inbox history.
+review. Uncertain suggestions and possible duplicates are unchecked. Text not
+covered by accepted source excerpts remains in the inbox. The complete original
+is available under **Original brain dumps and final review**. When accepted
+excerpts cover all text, review the original there for omissions and add any
+remaining content without repeating accepted items.
 
 Relative dates are interpreted using the current Mountain date. Unclear dates,
 times, and priorities need confirmation; tasks without a specified date stay
 undated. Medium is the existing neutral task priority. Family reminders and
-notes use their existing destinations, but tasks support only Clinic and
-Personal: explicitly choose a supported workspace or another type for a Family
-task. Ideas are saved to the corresponding existing notes. Reminders without
+notes use their existing destinations; Family tasks are stored in Personal
+with a Family label, as before. Ideas are saved to the corresponding existing notes. Reminders without
 the date and time needed for an alert do not acquire an invented alert time.
 
 Duplicate checks compare up to 60 open task titles locally and also flag

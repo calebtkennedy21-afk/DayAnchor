@@ -62,7 +62,7 @@ import telegram_alerts
 import telegram_inbox
 import workout_core
 import workout_page
-from brain_dump_core import is_repeated_capture, parse_brain_dump
+from brain_dump_core import is_repeated_capture, parse_brain_dump, remaining_brain_dump_text
 from settings_serialization import dumps_json_safe
 from scheduling_core import (
     build_week_rebalance_moves,
@@ -5826,9 +5826,9 @@ def apply_brain_dump_decision(entry, decision, app_settings, updates, status_pre
         raise ValueError("Invalid brain dump decision.")
     now_iso = datetime.now(MOUNTAIN_TIMEZONE).isoformat(timespec="seconds")
     if item_type == "task":
-        if category not in ("Personal", "Clinic"):
-            raise ValueError("Tasks require the Personal or Clinic workspace.")
         description = (decision.get("source_text") if status_prefix == "ai_" else decision.get("description")) or entry.get("raw_text") or ""
+        if category == "Family":
+            description = f"[Family] {description}".strip()
         task = {
             "title": title,
             "description": description,
@@ -5996,8 +5996,7 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
                 st.markdown(f"**{html.escape(group[0])} · {html.escape(group[1].title())}**")
                 previous_group = group
             check_col, type_col, category_col, title_col = st.columns([0.1, 0.18, 0.23, 0.49])
-            unsupported_task = proposal.get("category") == "Family" and proposal.get("item_type") == "task"
-            check_col.checkbox("Apply", value=not (proposal.get("duplicate") or proposal.get("needs_confirmation") or unsupported_task), key=f"{panel_key}_ai_apply_{pid}")
+            check_col.checkbox("Apply", value=not (proposal.get("duplicate") or proposal.get("needs_confirmation")), key=f"{panel_key}_ai_apply_{pid}")
             type_col.selectbox(
                 "Type",
                 type_options,
@@ -6028,8 +6027,8 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
             st.caption(
                 f"{proposal.get('reason') or 'No reason provided.'}{duplicate_note}{uncertainty_note}"
             )
-            if unsupported_task:
-                st.caption("Tasks support Clinic or Personal only. Choose a supported workspace or another type.")
+            if proposal.get("category") == "Family" and proposal.get("item_type") == "task":
+                st.caption("Family tasks are stored in Personal with a Family label.")
         if st.button("Apply selected", key=f"{panel_key}_apply_ai", type="primary"):
             new_entries = deepcopy(entries)
             entry_by_id = {str(item.get("dump_id")): item for item in new_entries}
@@ -6051,10 +6050,6 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
                     st.error("Choose a workspace and enter a title for every selected suggestion.")
                     selected = []
                     break
-                if item_type == "task" and category == "Family":
-                    st.error("Family tasks are not supported. Choose Personal or Clinic, or select a different type.")
-                    selected = []
-                    break
                 due_date = st.session_state.get(f"{panel_key}_ai_date_{pid}")
                 scheduled_time = st.session_state.get(f"{panel_key}_ai_time_{pid}")
                 decision = {
@@ -6069,25 +6064,30 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
                 }
                 selected.append((entry, decision, pid))
             if selected:
-                selected_ids = {pid for _, _, pid in selected}
-                selected_sources = {str(entry["dump_id"]) for entry, _, _ in selected}
+                excerpts_by_id = {}
+                for entry, decision, _ in selected:
+                    excerpts_by_id.setdefault(str(entry["dump_id"]), []).append(decision.get("source_text") or entry.get("raw_text"))
+                try:
+                    remaining_by_id = {
+                        source_id: remaining_brain_dump_text(entry_by_id[source_id].get("raw_text"), excerpts)
+                        for source_id, excerpts in excerpts_by_id.items()
+                    }
+                except ValueError:
+                    st.error("Selected suggestions overlap or no longer match their source. Review and select them separately.")
+                    selected = []
+            if selected:
                 for entry, decision, pid in selected:
                     destination_entry = {**entry, "dump_id": f"{entry['dump_id']}_{pid}"}
                     apply_brain_dump_decision(destination_entry, decision, app_settings, updates, status_prefix="ai_", pending_tasks=pending_tasks)
-                    entry["status"] = "ai_converted"
                     applied += 1
-                for proposal in ai_triage:
-                    source_id = str(proposal.get("dump_id"))
-                    if source_id not in selected_sources or proposal["_review_id"] in selected_ids:
-                        continue
-                    child = parse_brain_dump(proposal.get("source_text") or proposal["title"], today=mountain_today(), defaults=app_settings)[0]
-                    child["title"] = st.session_state.get(f"{panel_key}_ai_title_{proposal['_review_id']}") or proposal["title"]
-                    child["item_type"] = st.session_state.get(f"{panel_key}_ai_type_{proposal['_review_id']}") or proposal["item_type"]
-                    child_category = st.session_state.get(f"{panel_key}_ai_category_{proposal['_review_id']}")
-                    if child_category in ("Personal", "Clinic", "Family"):
-                        child["category"] = child_category
-                    child.update({"dump_id": f"dump_{uuid4().hex}", "created_at": datetime.now(MOUNTAIN_TIMEZONE).isoformat(timespec="seconds")})
-                    new_entries.append(child)
+                for source_id, remaining in remaining_by_id.items():
+                    entry = entry_by_id[source_id]
+                    entry.setdefault("original_text", entry.get("raw_text") or "")
+                    if remaining:
+                        parsed = parse_brain_dump(remaining, today=mountain_today(), defaults=app_settings)[0]
+                        entry.update(parsed)
+                    else:
+                        entry["status"] = "ai_review"
                 updates["brain_dump_entries"] = new_entries
                 try:
                     save_brain_dump_changes(app_settings, updates, pending_tasks)
@@ -6144,7 +6144,7 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
                         updates["brain_dump_entries"] = new_entries
                         save_brain_dump_changes(app_settings, updates, pending_tasks)
                     except (psycopg.Error, ValueError, json.JSONDecodeError):
-                        st.error("Could not save this decision. Tasks require a Personal or Clinic workspace; otherwise check the connection. The thought remains in the inbox.")
+                        st.error("Could not save this decision. The thought remains in the inbox; check the connection.")
                     else:
                         st.success(success_text)
                         st.rerun()
@@ -6162,6 +6162,36 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
                     st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
     st.markdown('</div>', unsafe_allow_html=True)
+
+    original_entries = [item for item in entries if item.get("original_text") or str(item.get("status") or "").startswith("ai_converted")]
+    if original_entries:
+        needs_review = sum(1 for item in original_entries if item.get("status") == "ai_review")
+        if needs_review:
+            st.warning(f"{needs_review} original brain dump(s) need a final review for omitted content below.")
+        with st.expander("Original brain dumps and final review"):
+            st.caption("Original text is retained. Add omitted content to the inbox without re-creating accepted items.")
+            for entry in original_entries:
+                dump_id = str(entry.get("dump_id") or entry.get("created_at") or "entry")
+                st.text(str(entry.get("original_text") or entry.get("raw_text") or ""))
+                if entry.get("status") == "ai_review":
+                    remaining_text = st.text_area("Omitted or remaining content", key=f"{panel_key}_remaining_{dump_id}")
+                    if st.button("Finish original review", key=f"{panel_key}_finish_{dump_id}"):
+                        new_entries = deepcopy(entries)
+                        new_entry = next(item for item in new_entries if str(item.get("dump_id") or item.get("created_at") or "entry") == dump_id)
+                        parsed = parse_brain_dump(remaining_text, today=mountain_today(), defaults=app_settings)
+                        if parsed:
+                            new_entry.update(parsed[0])
+                            for extra in parsed[1:]:
+                                extra.update({"dump_id": f"dump_{uuid4().hex}", "created_at": datetime.now(MOUNTAIN_TIMEZONE).isoformat(timespec="seconds")})
+                                new_entries.append(extra)
+                        else:
+                            new_entry["status"] = "ai_converted"
+                        try:
+                            save_brain_dump_changes(app_settings, {"brain_dump_entries": new_entries})
+                        except (psycopg.Error, ValueError, json.JSONDecodeError):
+                            st.error("Could not save your review. The original and remaining text are still available.")
+                        else:
+                            st.rerun()
 
 
 def render_personal_quick_capture(form_key, defaults):
