@@ -132,6 +132,7 @@ def run_app(context, st_module=st):
     render_workout_panel = context["render_workout_panel"]
     render_task_list_panel = context["render_task_list_panel"]
     render_ai_panel = context["render_ai_panel"]
+    render_intelligent_daily_plan = context.get("render_intelligent_daily_plan")
     render_planner_brain_queue = context.get("render_planner_brain_queue")
     render_review_command_panel = context["render_review_command_panel"]
     render_notifications_panel = context["render_notifications_panel"]
@@ -845,6 +846,8 @@ def run_app(context, st_module=st):
         if render_planner_brain_queue:
             st_module.markdown('<div style="height: 1rem;"></div>', unsafe_allow_html=True)
             render_planner_brain_queue(active_tasks, app_settings, panel_key="planner_system_brain_queue")
+        if render_intelligent_daily_plan:
+            render_intelligent_daily_plan(tasks, app_settings, personal_goals, mountain_today())
         st_module.markdown('<div style="height: 1rem;"></div>', unsafe_allow_html=True)
         render_ai_panel(tasks, active_tasks, panel_key="planner_system_ai")
         st_module.markdown('<div style="height: 1rem;"></div>', unsafe_allow_html=True)

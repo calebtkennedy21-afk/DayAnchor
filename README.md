@@ -51,6 +51,28 @@ Current capabilities include:
 - Optional diagnostics panel is available via Feature Flags and shows render-time timings for key app sections.
 - MA Lead advanced sections now load one selected advanced section at a time to reduce render overhead.
 
+## Intelligent daily plan
+
+On Planner, select a planning date and workspace, then choose **Generate daily
+plan**. Auto uses the recurring clinic schedule only after session confirmation.
+Review the suggested priorities and broad time-of-day structure; adjust up to
+three priorities, flexible work, delegation candidates, and deferrals, then
+accept the plan for the current session. Acceptance does
+not create, reschedule, delegate, complete, or delete records. Fixed
+commitments and recorded conflicts remain visible, along with all overdue,
+due-today, high-priority, and blocked tasks.
+
+The existing AI model receives only anonymized references and structured
+metadata: workspace, date, deadlines, recorded times and durations, active
+reminders, family commitments, activity-history counts, goal count, and the
+configured capacity target. Task titles, descriptions, family names, notes,
+and clinical details stay local. Brain dump tasks and reminders appear through
+their existing saved destinations. Up to 100 relevant items are sent to the
+model; all local deadline and urgency warnings remain visible. Missing activity
+history, durations, and actual availability are not inferred. Confirmed workday
+context does not imply a work shift or hours. Plans are session-only and are
+not generated on navigation or reruns.
+
 ## Brain Dump review
 
 Capture lines or a paragraph, then choose **Analyze inbox with AI**. Review the

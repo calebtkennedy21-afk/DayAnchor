@@ -35,6 +35,8 @@ import ai_workflows
 import app_bootstrap
 import autopilot
 import dayanchor_brain
+import daily_planning
+import daily_planning_ui
 import data_access
 import scheduling_core as scheduling_core_module
 from family_goals_core import family_goal_dashboard_summary, normalize_family_goals
@@ -15925,6 +15927,7 @@ page_shared_deps = {
     "clinic_day_summary": clinic_day_summary,
     "schedule_workload_snapshot": schedule_workload_snapshot,
     "normalize_family_schedule_items": normalize_family_schedule_items,
+    "expand_family_schedule_items": expand_family_schedule_items,
     "weekly_family_schedule_summary": weekly_family_schedule_summary,
     "load_lead_relationship_touchpoints": load_lead_relationship_touchpoints,
     "normalize_quick_reminders": normalize_quick_reminders,
@@ -15947,6 +15950,7 @@ page_shared_deps = {
     "cpt_reference": CPT_REFERENCE,
     "status_label": status_label,
     "generate_ai_plan": generate_ai_plan,
+    "generate_daily_plan": partial(daily_planning.generate_daily_plan, ai_enabled_fn=ai_enabled, ai_api_key_fn=ai_api_key, ai_model_name_fn=ai_model_name, openai_cls=OpenAI),
     "generate_ai_schedule": generate_ai_schedule,
     "generate_daily_review": generate_daily_review,
     "apply_ai_suggestions": apply_ai_suggestions,
@@ -16002,6 +16006,7 @@ app_bootstrap.run_app(
         "render_workout_panel": render_workout_panel,
         "render_task_list_panel": render_task_list_panel,
         "render_ai_panel": render_ai_panel,
+        "render_intelligent_daily_plan": partial(daily_planning_ui.render_daily_plan, deps=page_shared_deps, st_module=st),
         "render_planner_brain_queue": render_planner_brain_queue,
         "render_review_command_panel": render_review_command_panel,
         "render_notifications_panel": render_notifications_panel,

@@ -4,6 +4,36 @@ Owner: DayAnchor Team
 Date: 2026-07-07  
 Primary objective: Improve app speed and maintainability immediately by shipping architecture split and feature flags first.
 
+## UX-04B Intelligent Daily Planning (isolated branch, not deployed)
+
+Baseline: production `origin/main` at `ea79f08`. The existing AI workbench
+generated free-text plans from a task snapshot and offered to create suggested
+tasks; it did not use the Planner's chosen workspace or a planning date, and
+did not include reminders, family commitments, activity history, or workload
+information. The legacy workbench and daily overview remain available.
+
+- Planner now provides on-demand, structured, review-only daily planning for a
+  selected Mountain date and workspace. It uses session-confirmed workday
+  context, outstanding tasks (including accepted brain dump tasks), active
+  upcoming/overdue reminders, family occurrences, history outcome counts,
+  active goal count, and the existing daily capacity target.
+- The model receives anonymous references and structured metadata, never task
+  titles, descriptions, family names, clinical notes, or surgical case data.
+  Up to three priorities and three structured tasks are suggested, and all
+  local urgent items and recorded conflicts remain visible. No AI action writes,
+  schedules, delegates, completes, deletes, or creates any record.
+- Acceptance and primary-priority adjustments are session-only. Actual free
+  time, unrecorded durations, activity-history completeness, and work hours
+  remain unknown. Unknown-duration conflicts may not be detected; up to 100
+  items are sent to the model, with any truncation shown. Delegation is a
+  suggestion only. Full semantic interpretation of anonymized titles and
+  durable or automatically applied plans require separate design approval.
+- Real-model quality is unverified; no paid AI calls or production changes were
+  made. Surgical case management, authentication, and notification/scheduler
+  behavior remain unchanged.
+- Validation: 38 focused Planner, history, and daily-plan tests passed; the
+  complete regression suite passed 191 tests. No persistence path was changed.
+
 ## UX-04A Final Release Corrections (2026-12-07)
 
 - Accepted source excerpts are removed from the unprocessed text, while the
@@ -19,11 +49,18 @@ Primary objective: Improve app speed and maintainability immediately by shipping
   retry, concurrent acceptance and stale replay, and existing record retention.
   The disposable instance and its data were removed; the unidentified system
   cluster was not started or modified.
-- The complete regression suite passed 181 tests. Real-model classification
-  quality remains for normal user acceptance testing. Deployment is pending
-  the authorized push and production health verification.
+- **Production verification (2026-12-07):** remote `main` and the successful
+  Railway DayAnchor deployment both point to `ea79f08`. The application root
+  and Streamlit health endpoint returned HTTP 200; health returned `ok`.
+  `ALERT_SCHEDULER_ENABLED=true` remains configured, and the deployed startup
+  script launches the scheduler when enabled. Runtime process verification
+  was unavailable because Railway SSH did not accept the available key.
+- The complete regression suite passed 181 tests, including the final
+  correction regressions; the separate disposable PostgreSQL integration
+  check passed. Real-model classification quality remains subject to normal
+  user acceptance testing. No production settings were changed.
 
-## UX-04A Intelligent Brain Dump (isolated branch, not deployed)
+## UX-04A Intelligent Brain Dump (initial implementation history)
 
 Production baseline: `origin/main` at `a1e878d`. The existing parser assigned
 unrecognized lines to the default category (normally Personal), while the AI
@@ -40,32 +77,32 @@ workspace. The capture inbox remains the existing settings-backed store.
   inbox changes, with stale-update rejection. The no-database session mode
   remains available. Identical recent captures and repeated proposals are
   guarded, but similarity checks do not guarantee global deduplication.
-- Tasks do not support a Family category, so users must explicitly select an
-  existing task workspace or another destination; no new schema was added.
+- Tasks do not support a Family category. The final correction restores Family
+  task conversion to Personal with a Family label; no new schema was added.
   Reminders lacking a date or time remain unscheduled, and ideas use existing
   notes. Ambiguous dates cannot be assigned a guessed day.
 - Remaining limitations: only 30 entries/suggestions are handled per AI run;
   AI can miss implied responsibilities, and similarity detection only checks
   up to 60 open task titles. Named dates without a year and vague periods such
-  as "next week" require a user-selected date. Live-model quality and an
-  actual Postgres integration/deployment have not been verified by the offline
-  tests. Do not deploy until the owner approves and validates those conditions.
+  as "next week" require a user-selected date. Live-model quality remains
+  subject to user acceptance testing; the later PostgreSQL integration and
+  production checks are recorded above.
 - Validation: 21 focused brain dump tests passed; the complete offline
   regression suite passed 174 tests. AI responses and database transaction
   failures were simulated, with no paid AI calls or live database writes.
-- **Release-readiness check (2026-12-07): blocked, not deployed.** A synthetic
+- **Initial release-readiness check (2026-12-07; resolved above):** A synthetic
   UI reproduction showed that when AI omits part of a paragraph and the user
   accepts the returned suggestion, the original is marked converted and no
   longer appears in the inbox. It remains in settings, but is not accessible
   through the inbox UI. A pre-existing Family inbox entry also cannot use its
   former Task conversion: the new validation rejects it instead of storing a
   Personal task with the Family label.
-- No disposable local PostgreSQL instance was available: the installed
+- At the initial check, no disposable local PostgreSQL instance was available: the installed
   PostgreSQL 16 cluster was stopped and its data ownership/purpose was not
   established. The existing simulated transaction tests passed, but they do
   not verify actual PostgreSQL rollback, locking, or concurrent/repeated
-  writes. Do not deploy until the omitted-text and compatibility behavior is
-  resolved and persistence is tested against an approved disposable database.
+  writes. The later authorized disposable instance verified persistence as
+  recorded above.
 - Readiness checks: 45 focused brain dump and notification/scheduler tests
   passed. Four additional offline reproductions confirmed the two issues above
   and that unreturned entries and over-limit results remain unprocessed.
