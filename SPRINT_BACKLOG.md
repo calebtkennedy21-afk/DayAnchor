@@ -34,6 +34,23 @@ workspace. The capture inbox remains the existing settings-backed store.
 - Validation: 21 focused brain dump tests passed; the complete offline
   regression suite passed 174 tests. AI responses and database transaction
   failures were simulated, with no paid AI calls or live database writes.
+- **Release-readiness check (2026-12-07): blocked, not deployed.** A synthetic
+  UI reproduction showed that when AI omits part of a paragraph and the user
+  accepts the returned suggestion, the original is marked converted and no
+  longer appears in the inbox. It remains in settings, but is not accessible
+  through the inbox UI. A pre-existing Family inbox entry also cannot use its
+  former Task conversion: the new validation rejects it instead of storing a
+  Personal task with the Family label.
+- No disposable local PostgreSQL instance was available: the installed
+  PostgreSQL 16 cluster was stopped and its data ownership/purpose was not
+  established. The existing simulated transaction tests passed, but they do
+  not verify actual PostgreSQL rollback, locking, or concurrent/repeated
+  writes. Do not deploy until the omitted-text and compatibility behavior is
+  resolved and persistence is tested against an approved disposable database.
+- Readiness checks: 45 focused brain dump and notification/scheduler tests
+  passed. Four additional offline reproductions confirmed the two issues above
+  and that unreturned entries and over-limit results remain unprocessed.
+  Surgical-case writes are not exposed by the brain dump decision types.
 
 ## UX-03A/UX-03B Focused Reliability Release (2026-12-05)
 
