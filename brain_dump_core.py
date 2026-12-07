@@ -1,5 +1,5 @@
 import re
-from datetime import date, timedelta, time
+from datetime import date, datetime, timedelta, time
 
 
 _WEEKDAYS = {
@@ -10,6 +10,14 @@ _WEEKDAYS = {
     "friday": 4,
     "saturday": 5,
     "sunday": 6,
+}
+_MONTHS = {
+    name: index for index, names in enumerate(
+        (("january", "jan"), ("february", "feb"), ("march", "mar"), ("april", "apr"),
+         ("may",), ("june", "jun"), ("july", "jul"), ("august", "aug"),
+         ("september", "sep", "sept"), ("october", "oct"), ("november", "nov"),
+         ("december", "dec")), start=1,
+    ) for name in names
 }
 
 
@@ -31,6 +39,8 @@ def _parse_time(text):
     hour = int(match.group(1))
     minute = int(match.group(2) or 0)
     suffix = match.group(3).lower()
+    if not 1 <= hour <= 12:
+        return None
     if suffix.startswith("p") and hour != 12:
         hour += 12
     if suffix.startswith("a") and hour == 12:
@@ -40,9 +50,9 @@ def _parse_time(text):
 
 def _parse_date(text, today):
     lowered = text.lower()
-    if re.search(r"\b(today|now)\b", lowered):
+    if re.search(r"\b(today|now|tonight)\b", lowered):
         return today
-    if re.search(r"\b(tomorrow|tonight)\b", lowered):
+    if re.search(r"\btomorrow\b", lowered):
         return today + timedelta(days=1)
     weekday_match = re.search(r"\b(next\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lowered)
     if weekday_match:
@@ -51,6 +61,18 @@ def _parse_date(text, today):
     if iso_match:
         try:
             return date.fromisoformat(iso_match.group(1))
+        except ValueError:
+            return None
+    numeric = re.search(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", lowered)
+    if numeric:
+        try:
+            return date(int(numeric.group(3)), int(numeric.group(1)), int(numeric.group(2)))
+        except ValueError:
+            return None
+    named = re.search(r"\b([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?[,]?\s+(\d{4})\b", lowered)
+    if named and named.group(1) in _MONTHS:
+        try:
+            return date(int(named.group(3)), _MONTHS[named.group(1)], int(named.group(2)))
         except ValueError:
             return None
     return None
@@ -114,3 +136,23 @@ def parse_brain_dump(text, today=None, defaults=None):
         if parsed:
             entries.append(parsed)
     return entries
+
+
+def is_repeated_capture(raw_text, entries, now):
+    normalized = str(raw_text or "").strip().casefold()
+    for entry in entries:
+        if str(entry.get("raw_text") or "").strip().casefold() != normalized:
+            continue
+        if str(entry.get("status") or "new") == "new":
+            return True
+        try:
+            created = datetime.fromisoformat(str(entry.get("created_at") or ""))
+        except ValueError:
+            continue
+        if created.tzinfo is None and now.tzinfo is not None:
+            created = created.replace(tzinfo=now.tzinfo)
+        if now.tzinfo is None and created.tzinfo is not None:
+            created = created.replace(tzinfo=None)
+        if timedelta(0) <= now - created <= timedelta(minutes=5):
+            return True
+    return False

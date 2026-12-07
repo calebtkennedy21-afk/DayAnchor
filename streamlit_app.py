@@ -5,6 +5,7 @@ import html
 import re
 import calendar
 import textwrap
+from copy import deepcopy
 from collections import Counter
 from io import BytesIO, StringIO
 from datetime import date, datetime, time, timedelta
@@ -61,7 +62,7 @@ import telegram_alerts
 import telegram_inbox
 import workout_core
 import workout_page
-from brain_dump_core import parse_brain_dump
+from brain_dump_core import is_repeated_capture, parse_brain_dump
 from settings_serialization import dumps_json_safe
 from scheduling_core import (
     build_week_rebalance_moves,
@@ -5815,27 +5816,32 @@ _BRAIN_DUMP_NOTE_KEYS = {
 }
 
 
-def apply_brain_dump_decision(entry, decision, app_settings, updates, status_prefix=""):
+def apply_brain_dump_decision(entry, decision, app_settings, updates, status_prefix="", pending_tasks=None):
     """Converts one inbox entry; settings changes accumulate in `updates` for a single save."""
     item_type = decision.get("item_type") or "task"
     category = decision.get("category") or entry.get("category") or "Personal"
     title = decision.get("title") or entry.get("title") or entry.get("raw_text") or "Untitled thought"
     priority = decision.get("priority") if decision.get("priority") in ("high", "medium", "low") else "medium"
+    if item_type not in ("task", "reminder", "note", "idea") or category not in ("Personal", "Clinic", "Family") or not isinstance(title, str) or not title.strip():
+        raise ValueError("Invalid brain dump decision.")
     now_iso = datetime.now(MOUNTAIN_TIMEZONE).isoformat(timespec="seconds")
     if item_type == "task":
-        description = decision.get("description") or entry.get("raw_text") or ""
-        if category == "Family":
-            # Tasks only support Personal/Clinic, so keep the Family origin in the description.
-            description = f"[Family] {description}".strip()
-        add_task(
-            title,
-            description,
-            "Clinic" if category == "Clinic" else "Personal",
-            priority,
-            decision.get("due_date") or mountain_today(),
-            scheduled_date=decision.get("scheduled_date"),
-            scheduled_time=decision.get("scheduled_time"),
-        )
+        if category not in ("Personal", "Clinic"):
+            raise ValueError("Tasks require the Personal or Clinic workspace.")
+        description = (decision.get("source_text") if status_prefix == "ai_" else decision.get("description")) or entry.get("raw_text") or ""
+        task = {
+            "title": title,
+            "description": description,
+            "category": "Clinic" if category == "Clinic" else "Personal",
+            "priority": priority,
+            "due_date": decision.get("due_date"),
+            "scheduled_date": decision.get("scheduled_date"),
+            "scheduled_time": decision.get("scheduled_time"),
+        }
+        if pending_tasks is not None:
+            pending_tasks.append(task)
+        else:
+            add_task(**task)
     elif item_type == "reminder":
         reminders = updates.setdefault("quick_reminders", list(app_settings.get("quick_reminders") or []))
         reminders.append(
@@ -5852,9 +5858,50 @@ def apply_brain_dump_decision(entry, decision, app_settings, updates, status_pre
     else:
         note_key, stamp_key = _BRAIN_DUMP_NOTE_KEYS.get(category, ("personal_notes", "personal_notes_updated_at"))
         existing_note = str(updates.get(note_key, app_settings.get(note_key)) or "").strip()
-        updates[note_key] = f"{existing_note}\n- {entry.get('raw_text') or title}".strip()
+        note_text = title if status_prefix == "ai_" else entry.get("raw_text") or title
+        updates[note_key] = f"{existing_note}\n- {note_text}".strip()
         updates[stamp_key] = now_iso
     entry["status"] = f"{status_prefix}converted_{item_type}"
+
+
+def save_brain_dump_changes(app_settings, updates, pending_tasks=None):
+    """Commit brain dump settings and tasks together, rejecting stale inbox edits."""
+    pending_tasks = pending_tasks or []
+    if not db_enabled() and DB_ERROR:
+        raise ValueError("The configured database is unavailable.")
+    if db_enabled():
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO app_settings (id, payload, updated_at) VALUES (1, %s, NOW()) ON CONFLICT (id) DO NOTHING",
+                    (dumps_json_safe(app_settings),),
+                )
+                cur.execute("SELECT payload FROM app_settings WHERE id = 1 FOR UPDATE")
+                stored = json.loads(cur.fetchone()[0])
+                for key in updates:
+                    stored_value = json.loads(dumps_json_safe(stored.get(key, DEFAULT_APP_SETTINGS.get(key))))
+                    expected_value = json.loads(dumps_json_safe(app_settings.get(key, DEFAULT_APP_SETTINGS.get(key))))
+                    if stored_value != expected_value:
+                        raise ValueError("The inbox or destination changed in another session. Reload before retrying.")
+                merged = {**stored, **updates}
+                for task in pending_tasks:
+                    cur.execute(
+                        """INSERT INTO tasks
+                        (title, description, category, priority, status, created_date, due_date, scheduled_date, scheduled_time, recurrence_interval)
+                        VALUES (%s, %s, %s, %s, 'todo', %s, %s, %s, %s, 1)""",
+                        (task["title"].strip(), task["description"].strip(), task["category"], task["priority"],
+                         mountain_today(), task["due_date"], task["scheduled_date"], task["scheduled_time"]),
+                    )
+                cur.execute(
+                    "UPDATE app_settings SET payload = %s, updated_at = NOW() WHERE id = 1",
+                    (dumps_json_safe(merged),),
+                )
+    else:
+        merged = {**app_settings, **updates}
+        for task in pending_tasks:
+            add_task(**task)
+    st.session_state["app_settings"] = merged
+    return merged
 
 
 def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
@@ -5866,13 +5913,17 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
         '<div class="panel-title"><h3>Brain Dump</h3><span>Unload everything first, then decide what it becomes</span></div>',
         unsafe_allow_html=True,
     )
-    st.caption("One thought per line. Tasks, reminders, notes, and ideas stay here until you process them.")
-    with st.form(f"{panel_key}_capture", clear_on_submit=True):
+    st.caption("Capture thoughts in lines or paragraphs. Review suggestions before saving.")
+    draft_key = f"{panel_key}_draft"
+    if st.session_state.pop(f"{panel_key}_clear_draft", False):
+        st.session_state[draft_key] = ""
+    with st.form(f"{panel_key}_capture", clear_on_submit=False):
         dump_text = st.text_area(
             "Brain dump",
             height=180,
             placeholder="Call PT tomorrow 9am high clinic\nremind me to buy batteries Friday\nnote: ask about summer camp",
             label_visibility="collapsed",
+            key=draft_key,
         )
         submitted = st.form_submit_button("Capture brain dump", type="primary")
 
@@ -5885,15 +5936,28 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
         if not parsed_entries:
             st.warning("Add at least one thought before capturing.")
         else:
-            now_iso = datetime.now(MOUNTAIN_TIMEZONE).isoformat(timespec="seconds")
-            next_index = len(entries)
-            for offset, item in enumerate(parsed_entries):
-                item["dump_id"] = f"dump_{datetime.now(MOUNTAIN_TIMEZONE).strftime('%Y%m%d%H%M%S%f')}_{next_index + offset}"
+            now = datetime.now(MOUNTAIN_TIMEZONE)
+            now_iso = now.isoformat(timespec="seconds")
+            new_entries = deepcopy(entries)
+            duplicates = 0
+            for item in parsed_entries:
+                if is_repeated_capture(item["raw_text"], new_entries, now):
+                    duplicates += 1
+                    continue
+                item["dump_id"] = f"dump_{uuid4().hex}"
                 item["created_at"] = now_iso
-                entries.append(item)
-            app_settings = save_app_settings({**app_settings, "brain_dump_entries": entries})
-            st.success(f"Captured {len(parsed_entries)} thought(s) for review.")
-            st.rerun()
+                new_entries.append(item)
+            if len(new_entries) == len(entries):
+                st.warning("Those thoughts are already in the inbox or were captured within the last five minutes.")
+            else:
+                try:
+                    save_brain_dump_changes(app_settings, {"brain_dump_entries": new_entries})
+                except (psycopg.Error, ValueError, json.JSONDecodeError):
+                    st.error("Could not save the brain dump. Your draft is still here; retry after checking the connection.")
+                else:
+                    st.session_state[f"{panel_key}_clear_draft"] = True
+                    st.success(f"Captured {len(new_entries) - len(entries)} thought(s)." + (" Existing inbox duplicates were skipped." if duplicates else ""))
+                    st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
 
     triage_key = f"{panel_key}_ai_triage"
@@ -5910,24 +5974,42 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
             active_entries,
             existing_tasks=[t.get("title") for t in load_tasks() if t.get("status") != "completed"][:60],
             today=mountain_today(),
+            shared_context="",
         )
+        for proposal in ai_triage:
+            proposal["_review_id"] = uuid4().hex
         st.session_state[triage_key] = ai_triage
         st.session_state[triage_error_key] = ai_triage_error
         st.rerun()
     if ai_triage_error:
         st.warning(ai_triage_error)
     if ai_triage:
-        st.caption(f"{len(ai_triage)} proposed decision(s). Uncheck, retype, or edit any before applying.")
+        st.caption(f"{len(ai_triage)} proposed decision(s). Review destinations and dates before saving.")
         type_options = ["task", "reminder", "note", "idea"]
-        for proposal in ai_triage:
-            pid = str(proposal.get("dump_id"))
-            check_col, type_col, title_col = st.columns([0.12, 0.2, 0.68])
-            check_col.checkbox("Apply", value=not proposal.get("duplicate"), key=f"{panel_key}_ai_apply_{pid}")
+        category_options = ["Choose workspace", "Clinic", "Personal", "Family"]
+        previous_group = None
+        ordered = sorted(ai_triage, key=lambda p: (p.get("category") or "Uncertain", p.get("item_type") or ""))
+        for proposal in ordered:
+            pid = proposal["_review_id"]
+            group = (proposal.get("category") or "Uncertain", proposal.get("item_type") or "task")
+            if group != previous_group:
+                st.markdown(f"**{html.escape(group[0])} · {html.escape(group[1].title())}**")
+                previous_group = group
+            check_col, type_col, category_col, title_col = st.columns([0.1, 0.18, 0.23, 0.49])
+            unsupported_task = proposal.get("category") == "Family" and proposal.get("item_type") == "task"
+            check_col.checkbox("Apply", value=not (proposal.get("duplicate") or proposal.get("needs_confirmation") or unsupported_task), key=f"{panel_key}_ai_apply_{pid}")
             type_col.selectbox(
                 "Type",
                 type_options,
                 index=type_options.index(proposal.get("item_type")) if proposal.get("item_type") in type_options else 0,
                 key=f"{panel_key}_ai_type_{pid}",
+                label_visibility="collapsed",
+            )
+            category_col.selectbox(
+                "Workspace",
+                category_options,
+                index=category_options.index(proposal["category"]) if proposal.get("category") in category_options else 0,
+                key=f"{panel_key}_ai_category_{pid}",
                 label_visibility="collapsed",
             )
             title_col.text_input(
@@ -5936,40 +6018,87 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
                 key=f"{panel_key}_ai_title_{pid}",
                 label_visibility="collapsed",
             )
-            duplicate_note = " Possible duplicate of an existing task." if proposal.get("duplicate") else ""
+            date_col, time_col, priority_col = st.columns(3)
+            date_col.date_input("Due date", value=ai_workflows.parse_date_value(proposal.get("due_date")), key=f"{panel_key}_ai_date_{pid}")
+            time_col.time_input("Time", value=ai_workflows.parse_time_value(proposal.get("scheduled_time")), key=f"{panel_key}_ai_time_{pid}")
+            priorities = ["medium", "high", "low"]
+            priority_col.selectbox("Priority", priorities, index=priorities.index(proposal.get("priority")) if proposal.get("priority") in priorities else 0, key=f"{panel_key}_ai_priority_{pid}")
+            duplicate_note = " Possible duplicate; unchecked for review." if proposal.get("duplicate") else ""
+            uncertainty_note = " Please confirm this suggestion." if proposal.get("needs_confirmation") else ""
             st.caption(
-                f"{proposal.get('category', 'Personal')} · {str(proposal.get('priority', 'medium')).title()} · "
-                f"{proposal.get('reason') or 'No reason provided.'}{duplicate_note}"
+                f"{proposal.get('reason') or 'No reason provided.'}{duplicate_note}{uncertainty_note}"
             )
+            if unsupported_task:
+                st.caption("Tasks support Clinic or Personal only. Choose a supported workspace or another type.")
         if st.button("Apply selected", key=f"{panel_key}_apply_ai", type="primary"):
-            entry_by_id = {str(item.get("dump_id")): item for item in entries}
+            new_entries = deepcopy(entries)
+            entry_by_id = {str(item.get("dump_id")): item for item in new_entries}
             updates = {}
+            pending_tasks = []
             applied = 0
+            selected = []
             for proposal in ai_triage:
-                pid = str(proposal.get("dump_id"))
-                entry = entry_by_id.get(pid)
+                pid = proposal["_review_id"]
+                entry = entry_by_id.get(str(proposal.get("dump_id")))
                 if not entry or str(entry.get("status") or "new") != "new":
                     continue
-                if not st.session_state.get(f"{panel_key}_ai_apply_{pid}", True):
+                if not st.session_state.get(f"{panel_key}_ai_apply_{pid}", False):
                     continue
+                category = st.session_state.get(f"{panel_key}_ai_category_{pid}")
+                title = str(st.session_state.get(f"{panel_key}_ai_title_{pid}") or "").strip()
+                item_type = st.session_state.get(f"{panel_key}_ai_type_{pid}") or proposal.get("item_type")
+                if category not in ("Personal", "Clinic", "Family") or not title:
+                    st.error("Choose a workspace and enter a title for every selected suggestion.")
+                    selected = []
+                    break
+                if item_type == "task" and category == "Family":
+                    st.error("Family tasks are not supported. Choose Personal or Clinic, or select a different type.")
+                    selected = []
+                    break
+                due_date = st.session_state.get(f"{panel_key}_ai_date_{pid}")
+                scheduled_time = st.session_state.get(f"{panel_key}_ai_time_{pid}")
                 decision = {
                     **proposal,
-                    "item_type": st.session_state.get(f"{panel_key}_ai_type_{pid}") or proposal.get("item_type"),
-                    "title": st.session_state.get(f"{panel_key}_ai_title_{pid}") or proposal.get("title"),
+                    "item_type": item_type,
+                    "title": title,
+                    "category": category,
+                    "priority": st.session_state.get(f"{panel_key}_ai_priority_{pid}"),
+                    "due_date": due_date,
+                    "scheduled_date": due_date if scheduled_time else None,
+                    "scheduled_time": scheduled_time,
                 }
-                apply_brain_dump_decision(entry, decision, app_settings, updates, status_prefix="ai_")
-                applied += 1
-            app_settings = save_app_settings({**app_settings, **updates, "brain_dump_entries": entries})
-            if applied == 0:
-                _resolve_open_proposal("capture", "rejected", "rejected", "nothing selected")
-            elif applied < len(ai_triage):
-                _resolve_open_proposal("capture", "applied", "accepted", f"{applied} of {len(ai_triage)} applied")
-            else:
-                _resolve_open_proposal("capture", "applied", "accepted", f"{applied} applied")
-            st.session_state[triage_key] = []
-            st.session_state[triage_error_key] = ""
-            st.success(f"Applied {applied} decision(s).")
-            st.rerun()
+                selected.append((entry, decision, pid))
+            if selected:
+                selected_ids = {pid for _, _, pid in selected}
+                selected_sources = {str(entry["dump_id"]) for entry, _, _ in selected}
+                for entry, decision, pid in selected:
+                    destination_entry = {**entry, "dump_id": f"{entry['dump_id']}_{pid}"}
+                    apply_brain_dump_decision(destination_entry, decision, app_settings, updates, status_prefix="ai_", pending_tasks=pending_tasks)
+                    entry["status"] = "ai_converted"
+                    applied += 1
+                for proposal in ai_triage:
+                    source_id = str(proposal.get("dump_id"))
+                    if source_id not in selected_sources or proposal["_review_id"] in selected_ids:
+                        continue
+                    child = parse_brain_dump(proposal.get("source_text") or proposal["title"], today=mountain_today(), defaults=app_settings)[0]
+                    child["title"] = st.session_state.get(f"{panel_key}_ai_title_{proposal['_review_id']}") or proposal["title"]
+                    child["item_type"] = st.session_state.get(f"{panel_key}_ai_type_{proposal['_review_id']}") or proposal["item_type"]
+                    child_category = st.session_state.get(f"{panel_key}_ai_category_{proposal['_review_id']}")
+                    if child_category in ("Personal", "Clinic", "Family"):
+                        child["category"] = child_category
+                    child.update({"dump_id": f"dump_{uuid4().hex}", "created_at": datetime.now(MOUNTAIN_TIMEZONE).isoformat(timespec="seconds")})
+                    new_entries.append(child)
+                updates["brain_dump_entries"] = new_entries
+                try:
+                    save_brain_dump_changes(app_settings, updates, pending_tasks)
+                except (psycopg.Error, ValueError, json.JSONDecodeError):
+                    st.error("Could not save suggestions. The original inbox and your review remain available; reload if another session changed them.")
+                else:
+                    _resolve_open_proposal("capture", "applied", "accepted", f"{applied} of {len(ai_triage)} applied")
+                    st.session_state[triage_key] = []
+                    st.session_state[triage_error_key] = ""
+                    st.success(f"Applied {applied} decision(s). Unselected suggestions remain in the inbox.")
+                    st.rerun()
         if st.button("Discard proposals", key=f"{panel_key}_discard_ai"):
             _resolve_open_proposal("capture", "rejected", "rejected")
             st.session_state[triage_key] = []
@@ -6007,16 +6136,30 @@ def render_brain_dump_panel(app_settings, panel_key="brain_dump"):
             with action_cols[col_index]:
                 if st.button(label, key=f"{panel_key}_{action_key}_{dump_id}"):
                     updates = {}
-                    apply_brain_dump_decision(entry, {**entry, "item_type": item_type}, app_settings, updates)
-                    app_settings = save_app_settings({**app_settings, **updates, "brain_dump_entries": entries})
-                    st.success(success_text)
-                    st.rerun()
+                    pending_tasks = []
+                    new_entries = deepcopy(entries)
+                    new_entry = next(item for item in new_entries if str(item.get("dump_id") or item.get("created_at") or "entry") == dump_id)
+                    try:
+                        apply_brain_dump_decision(new_entry, {**new_entry, "item_type": item_type}, app_settings, updates, pending_tasks=pending_tasks)
+                        updates["brain_dump_entries"] = new_entries
+                        save_brain_dump_changes(app_settings, updates, pending_tasks)
+                    except (psycopg.Error, ValueError, json.JSONDecodeError):
+                        st.error("Could not save this decision. Tasks require a Personal or Clinic workspace; otherwise check the connection. The thought remains in the inbox.")
+                    else:
+                        st.success(success_text)
+                        st.rerun()
         with action_cols[3]:
             if st.button("Dismiss", key=f"{panel_key}_dismiss_{dump_id}"):
-                entry["status"] = "dismissed"
-                app_settings = save_app_settings({**app_settings, "brain_dump_entries": entries})
-                st.success("Dismissed.")
-                st.rerun()
+                new_entries = deepcopy(entries)
+                new_entry = next(item for item in new_entries if str(item.get("dump_id") or item.get("created_at") or "entry") == dump_id)
+                new_entry["status"] = "dismissed"
+                try:
+                    save_brain_dump_changes(app_settings, {"brain_dump_entries": new_entries})
+                except (psycopg.Error, ValueError, json.JSONDecodeError):
+                    st.error("Could not dismiss this thought. It remains in the inbox.")
+                else:
+                    st.success("Dismissed.")
+                    st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
     st.markdown('</div>', unsafe_allow_html=True)
 

@@ -51,6 +51,39 @@ Current capabilities include:
 - Optional diagnostics panel is available via Feature Flags and shows render-time timings for key app sections.
 - MA Lead advanced sections now load one selected advanced section at a time to reduce render overhead.
 
+## Brain Dump review
+
+Capture lines or a paragraph, then choose **Analyze inbox with AI**. Review the
+proposed tasks, reminders, notes, and ideas by workspace and type before
+applying them. Edit the title, workspace, type, priority, date, and time in
+review. Uncertain suggestions and possible duplicates are unchecked. An
+unselected suggestion from a partly accepted paragraph remains in the inbox.
+The original captured text remains in the stored inbox history.
+
+Relative dates are interpreted using the current Mountain date. Unclear dates,
+times, and priorities need confirmation; tasks without a specified date stay
+undated. Medium is the existing neutral task priority. Family reminders and
+notes use their existing destinations, but tasks support only Clinic and
+Personal: explicitly choose a supported workspace or another type for a Family
+task. Ideas are saved to the corresponding existing notes. Reminders without
+the date and time needed for an alert do not acquire an invented alert time.
+
+Duplicate checks compare up to 60 open task titles locally and also flag
+repeated suggestions; they do not merge or modify existing records. Repeated
+identical captures already in the inbox, or captured in the last five minutes,
+are blocked. Similarity checks may miss or incorrectly flag matches. AI sees
+the captured text but not existing task titles or shared AI history; do not
+include patient-identifying information in a brain dump.
+
+AI analyzes at most 30 inbox entries and returns at most 30 suggestions per
+run. Invalid or incomplete results leave the relevant original in the inbox.
+If AI is not configured, the basic line parser provides suggestions that
+require review. If an AI call fails, the original thoughts remain in the inbox.
+Capture and application failures retain the draft
+or original inbox item; a configured database outage is reported rather than
+claiming a durable save. With no database configured, the existing
+session-only mode still applies. AI never creates or modifies surgical cases.
+
 ## Run
 
 ```bash

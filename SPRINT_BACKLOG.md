@@ -4,6 +4,37 @@ Owner: DayAnchor Team
 Date: 2026-07-07  
 Primary objective: Improve app speed and maintainability immediately by shipping architecture split and feature flags first.
 
+## UX-04A Intelligent Brain Dump (isolated branch, not deployed)
+
+Production baseline: `origin/main` at `a1e878d`. The existing parser assigned
+unrecognized lines to the default category (normally Personal), while the AI
+prompt requested exactly one result per line and the review did not edit the
+workspace. The capture inbox remains the existing settings-backed store.
+
+- AI may propose multiple sourced tasks, reminders, notes, or ideas per
+  paragraph. Review supports destination and metadata corrections, grouped
+  suggestions, explicit uncertainty, and local possible-duplicate warnings.
+- Existing task titles and shared event history are not sent as generalized AI
+  context. The captured text itself is sent to the configured existing AI
+  model. Surgical case recording remains manual.
+- Saves use existing tables and a single Postgres transaction for tasks and
+  inbox changes, with stale-update rejection. The no-database session mode
+  remains available. Identical recent captures and repeated proposals are
+  guarded, but similarity checks do not guarantee global deduplication.
+- Tasks do not support a Family category, so users must explicitly select an
+  existing task workspace or another destination; no new schema was added.
+  Reminders lacking a date or time remain unscheduled, and ideas use existing
+  notes. Ambiguous dates cannot be assigned a guessed day.
+- Remaining limitations: only 30 entries/suggestions are handled per AI run;
+  AI can miss implied responsibilities, and similarity detection only checks
+  up to 60 open task titles. Named dates without a year and vague periods such
+  as "next week" require a user-selected date. Live-model quality and an
+  actual Postgres integration/deployment have not been verified by the offline
+  tests. Do not deploy until the owner approves and validates those conditions.
+- Validation: 21 focused brain dump tests passed; the complete offline
+  regression suite passed 174 tests. AI responses and database transaction
+  failures were simulated, with no paid AI calls or live database writes.
+
 ## UX-03A/UX-03B Focused Reliability Release (2026-12-05)
 
 Baseline: production `origin/main` at `3200dc9`. UX-03A was committed as

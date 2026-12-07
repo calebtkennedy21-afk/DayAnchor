@@ -1,11 +1,17 @@
 import json
 import re
+from collections import Counter
 from datetime import date, timedelta
+from difflib import SequenceMatcher
+
+from brain_dump_core import _parse_date, _parse_time
 
 try:
-    from openai import OpenAI
+    from openai import OpenAI, OpenAIError
 except ImportError:
     OpenAI = None
+    class OpenAIError(Exception):
+        pass
 
 
 def extract_json_block(text):
@@ -142,57 +148,116 @@ def parse_ai_schedule_updates(text):
     return cleaned[:20]
 
 
-def parse_brain_dump_triage(text, entries=None):
-    if not text:
-        return []
+def _brain_dump_payload(text):
+    if not isinstance(text, str) or not text:
+        return None
     blocks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
     json_blob = blocks[-1] if blocks else None
     if not json_blob:
         match = re.search(r"(\{\s*\"triage\"\s*:\s*\[.*?\]\s*\})", text, flags=re.DOTALL)
         json_blob = match.group(1) if match else None
     if not json_blob:
-        return []
+        return None
     try:
         payload = json.loads(json_blob)
     except json.JSONDecodeError:
-        return []
+        return None
+    return payload
 
+
+def parse_brain_dump_triage(text, entries=None, today=None):
+    payload = _brain_dump_payload(text)
     entry_by_id = {str(item.get("dump_id")): item for item in (entries or []) if isinstance(item, dict)}
     allowed_types = {"task", "reminder", "note", "idea"}
     cleaned = []
-    for item in payload.get("triage", []) if isinstance(payload, dict) else []:
+    raw_triage = payload.get("triage") if isinstance(payload, dict) else None
+    if not isinstance(raw_triage, list):
+        return []
+    for item in raw_triage:
         if not isinstance(item, dict):
             continue
         dump_id = str(item.get("dump_id") or "").strip()
         if not dump_id or dump_id not in entry_by_id:
             continue
-        item_type = str(item.get("item_type") or "task").strip().lower()
+        item_type = str(item.get("item_type") or "").strip().lower()
         if item_type not in allowed_types:
-            item_type = "task"
-        category = str(item.get("category") or entry_by_id[dump_id].get("category") or "Personal").strip().title()
-        if category not in ("Personal", "Clinic", "Family"):
-            category = "Personal"
+            continue
+        category = str(item.get("category") or "").strip().title()
+        if category not in ("Personal", "Clinic", "Family", ""):
+            continue
         priority = str(item.get("priority") or "medium").strip().lower()
         if priority not in ("high", "medium", "low"):
-            priority = "medium"
+            continue
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        if item.get("due_date") and not parse_date_value(item.get("due_date")):
+            continue
+        if item.get("scheduled_time") and not parse_time_value(item.get("scheduled_time")):
+            continue
+        if not isinstance(item.get("duplicate", False), bool):
+            continue
+        if not isinstance(item.get("needs_confirmation", False), bool):
+            continue
         due_date = parse_date_value(item.get("due_date"))
         scheduled_time = parse_time_value(item.get("scheduled_time"))
+        original = str(entry_by_id[dump_id].get("raw_text") or "")
+        raw = item.get("source_text") or original
+        if not isinstance(raw, str) or not raw.strip() or raw not in original:
+            continue
+        date_evidence = re.search(
+            r"\b(today|tonight|tomorrow|yesterday|(?:next|this)\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|in\s+\d+|"
+            r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+            r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+            r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2})\b",
+            raw, re.IGNORECASE,
+        )
+        unsupported_date = bool(due_date and not date_evidence)
+        unsupported_time = bool(scheduled_time and scheduled_time != _parse_time(raw))
+        uncertain_priority = priority != "medium" and not re.search(
+            r"\b(urgent|urgently|asap|critical|emergency|high|low|later|someday)\b",
+            raw, re.IGNORECASE,
+        )
+        resolved_date = _parse_date(raw, today) if today is not None and date_evidence else None
+        uncertain_date = bool(due_date and today is not None and resolved_date != due_date)
+        if uncertain_date:
+            due_date = None
+        if unsupported_date:
+            due_date = None
+        if unsupported_time:
+            scheduled_time = None
+        if item_type in ("note", "idea"):
+            due_date = scheduled_time = None
         cleaned.append(
             {
                 "dump_id": dump_id,
+                "source_text": raw,
                 "item_type": item_type,
-                "title": str(item.get("title") or entry_by_id[dump_id].get("title") or "Untitled thought").strip(),
+                "title": title.strip(),
                 "description": str(item.get("description") or "").strip(),
-                "category": category,
+                "category": category or None,
                 "priority": priority,
                 "due_date": due_date,
                 "scheduled_date": due_date if scheduled_time else None,
                 "scheduled_time": scheduled_time,
-                "duplicate": bool(item.get("duplicate")),
+                "duplicate": item.get("duplicate", False),
+                "needs_confirmation": item.get("needs_confirmation", False) or not category or unsupported_date or unsupported_time or uncertain_date or uncertain_priority,
                 "reason": str(item.get("reason") or "AI triage based on the captured thought.").strip(),
             }
         )
     return cleaned[:30]
+
+
+def _brain_dump_duplicate(title, existing_tasks):
+    normalize = lambda value: re.sub(r"\W+", " ", str(value or "").casefold()).strip()
+    candidate = normalize(title)
+    if not candidate:
+        return False
+    for task in existing_tasks or []:
+        other = normalize(task.get("title") if isinstance(task, dict) else task)
+        if other and (candidate == other or SequenceMatcher(None, candidate, other).ratio() >= 0.92):
+            return True
+    return False
 
 
 def generate_brain_dump_triage(
@@ -221,10 +286,14 @@ def generate_brain_dump_triage(
                 "due_date": item.get("due_date"),
                 "scheduled_date": item.get("scheduled_date"),
                 "scheduled_time": item.get("scheduled_time"),
+                "duplicate": _brain_dump_duplicate(item.get("title"), existing_tasks),
+                "needs_confirmation": True,
                 "reason": "Deterministic parser suggestion; AI is not configured.",
             }
             for item in active_entries
         ], "AI is not configured; showing basic parser suggestions instead."
+    if openai_cls is None:
+        return [], "AI is unavailable; your captured thoughts remain in the inbox."
 
     lines = []
     for item in active_entries[:30]:
@@ -233,16 +302,10 @@ def generate_brain_dump_triage(
                 [
                     f"dump_id={item.get('dump_id')}",
                     f"raw={item.get('raw_text', '')}",
-                    f"current_type={item.get('item_type', 'task')}",
-                    f"category={item.get('category', 'Personal')}",
-                    f"priority={item.get('priority', 'medium')}",
-                    f"due_date={item.get('due_date') or 'none'}",
-                    f"scheduled_time={item.get('scheduled_time') or 'none'}",
                 ]
             )
         )
     today = today or date.today()
-    task_lines = "\n".join(f"- {title}" for title in (existing_tasks or []) if title) or "none"
     try:
         client = openai_cls(api_key=ai_api_key_fn())
         response = client.chat.completions.create(
@@ -252,39 +315,70 @@ def generate_brain_dump_triage(
                 {
                     "role": "system",
                     "content": (
-                        "You are DayAnchor's inbox triage assistant. Convert messy thoughts into the smallest useful next action. "
-                        "Do not invent commitments or dates that are not supported by the text."
+                        "You are DayAnchor's inbox triage assistant. Identify independent responsibilities and observations. "
+                        "Never create or modify a surgical case. Do not invent commitments, people, dates, times or urgency."
                     ),
                 },
                 {
                     "role": "user",
                     "content": (
-                        "Triage each captured thought exactly once. Choose task, reminder, note, or idea. "
-                        "Use category Personal, Clinic, or Family and priority high, medium, or low. "
-                        "Only set due_date or scheduled_time when supported by the captured text. "
+                        "Return one item per independent responsibility or observation; multiple items may share a dump_id. "
+                        "For each item provide source_text as the exact, smallest verbatim excerpt that supports it. "
+                        "Choose task, reminder, note, or idea. Follow-ups and delegation candidates are tasks, "
+                        "but do not invent an assignee. Use category Personal, Clinic, or Family; use null and "
+                        "needs_confirmation=true if uncertain. Tasks only support Personal or Clinic; "
+                        "do not convert a Family responsibility to Personal without confirmation. "
+                        "Use medium as the neutral priority unless urgency is explicit or strongly supported. "
+                        "Only set due_date or scheduled_time when explicitly supported by the captured text. "
                         f"Today is {today.isoformat()} ({today.strftime('%A')}); resolve relative dates against it. "
-                        "Set duplicate to true when a thought restates an existing open task.\n\n"
-                        f"Existing open tasks:\n{task_lines}"
-                        f"{shared_context_section(shared_context)}\n\n"
+                        "Set needs_confirmation=true for ambiguity or incomplete interpretation. "
+                        "Never propose surgical case creation or modification; leave case recording manual.\n\n"
                         f"Captured thoughts:\n{chr(10).join(lines)}\n\n"
                         "Return only this JSON shape inside a json code block:\n"
                         "{\n  \"triage\": [\n"
-                        "    {\"dump_id\": \"...\", \"item_type\": \"task|reminder|note|idea\", "
+                        "    {\"dump_id\": \"...\", \"source_text\": \"exact excerpt\", \"item_type\": \"task|reminder|note|idea\", "
                         "\"title\": \"...\", \"description\": \"...\", \"category\": \"Personal|Clinic|Family\", "
                         "\"priority\": \"high|medium|low\", \"due_date\": \"YYYY-MM-DD or null\", "
-                        "\"scheduled_time\": \"HH:MM or null\", \"duplicate\": false, \"reason\": \"short reason\"}\n"
+                        "\"scheduled_time\": \"HH:MM or null\", \"needs_confirmation\": false, \"reason\": \"short reason\"}\n"
                         "  ]\n}"
                     ),
                 },
             ],
         )
-        text = response.choices[0].message.content if response.choices else ""
-        triage = parse_brain_dump_triage(text, active_entries)
+        choices = getattr(response, "choices", None) or []
+        text = getattr(getattr(choices[0], "message", None), "content", "") if choices else ""
+        triage = parse_brain_dump_triage(text, active_entries, today=today)
         if not triage:
             return [], "AI returned no valid triage decisions."
-        return triage, ""
-    except Exception as exc:
-        return [], f"Brain dump AI triage failed: {exc}"
+        payload = _brain_dump_payload(text)
+        raw_items = payload.get("triage", []) if isinstance(payload, dict) else []
+        if any(not isinstance(item, dict) or not item.get("dump_id") for item in raw_items):
+            return [], "AI returned invalid or incomplete suggestions. The original thoughts remain in the inbox."
+        raw_counts = Counter(str(item.get("dump_id") or "") for item in raw_items if isinstance(item, dict))
+        valid_counts = Counter(item["dump_id"] for item in triage)
+        incomplete = {dump_id for dump_id, count in raw_counts.items() if count != valid_counts[dump_id]}
+        incomplete.update(
+            str(item.get("dump_id") or "")
+            for item in raw_items
+            if isinstance(item, dict)
+            and raw_counts[str(item.get("dump_id") or "")] > 1
+            and not item.get("source_text")
+        )
+        triage = [item for item in triage if item["dump_id"] not in incomplete]
+        if not triage:
+            return [], "AI returned invalid or incomplete suggestions. The original thoughts remain in the inbox."
+        seen = set()
+        for item in triage:
+            identity = (item["item_type"], item["category"], re.sub(r"\W+", " ", item["title"].casefold()).strip())
+            item["duplicate"] = identity in seen or _brain_dump_duplicate(item["title"], existing_tasks)
+            seen.add(identity)
+        missing = {str(item.get("dump_id")) for item in active_entries} - {item["dump_id"] for item in triage}
+        warning = "Some suggestions were incomplete or invalid; their original thoughts remain in the inbox." if missing or incomplete or len(raw_items) != sum(raw_counts.values()) else ""
+        if len(active_entries) > 30 or len(triage) == 30:
+            warning = "Only up to 30 thoughts or suggestions can be analyzed at once; review the inbox for anything omitted."
+        return triage, warning
+    except (OpenAIError, OSError, ValueError, TypeError, RuntimeError):
+        return [], "Brain dump AI triage failed. Your captured thoughts remain in the inbox."
 
 
 def task_snapshot_for_ai(tasks, max_items=20):
