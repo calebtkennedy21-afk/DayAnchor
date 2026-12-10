@@ -27,8 +27,9 @@ specific cause and real-model behavior remain unverified.
 - Validation: the complete offline regression suite passed 201 tests.
   Real-model behavior remains unverified and will be evaluated during normal
   production use. The original production rejection cause remains unconfirmed.
-- No paid model call or schema change was made. Approved for production
-  release; deployment and health require verification.
+- No paid model call or schema change was made. Release `57a0ec3` deployed
+  successfully to production; the application root and Streamlit health
+  endpoint returned HTTP 200, with health reporting `ok`.
 
 ## UX-04B Intelligent Daily Planning (initial implementation history)
 
