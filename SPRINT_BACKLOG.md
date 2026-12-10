@@ -4,7 +4,33 @@ Owner: DayAnchor Team
 Date: 2026-07-07  
 Primary objective: Improve app speed and maintainability immediately by shipping architecture split and feature flags first.
 
-## UX-04B Intelligent Daily Planning (isolated branch, not deployed)
+## UX-04B.1 Intelligent Daily Planner production correction
+
+Baseline: production `270a5c2`; authorized freeze exception. The example
+period in the AI prompt was a pipe-separated string rejected by the validator.
+Fenced JSON, omitted arrays, and one invalid optional recommendation could also
+invalidate the whole response. These failure paths were reproduced with
+synthetic responses; the actual production response is unavailable, so its
+specific cause and real-model behavior remain unverified.
+
+- Request JSON with a valid period example and validate individual task refs,
+  limits, fixed commitments and conflicts. Keep safe recommendations while
+  warning about rejected ones; unusable responses and unavailable AI produce a
+  labeled rule-based draft from local records, without further model calls or
+  record changes.
+- Preserve deliberately chosen session dates; an untouched default follows the
+  current Mountain date. The selected date drives the planning context.
+  Existing sessions predating selection tracking may retain their prior date.
+- The draft shows recorded deadlines, reminders, commitments and known
+  conflicts, without inventing schedules or durations. Family occurrences
+  include the full seven-day lookahead. Surgical case management stays manual.
+- Validation: the complete offline regression suite passed 201 tests.
+  Real-model behavior remains unverified and will be evaluated during normal
+  production use. The original production rejection cause remains unconfirmed.
+- No paid model call or schema change was made. Approved for production
+  release; deployment and health require verification.
+
+## UX-04B Intelligent Daily Planning (initial implementation history)
 
 Baseline: production `origin/main` at `ea79f08`. The existing AI workbench
 generated free-text plans from a task snapshot and offered to create suggested

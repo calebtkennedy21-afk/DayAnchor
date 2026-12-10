@@ -6,13 +6,26 @@ from datetime import timedelta
 import psycopg
 
 import activity_history
-from daily_planning import build_planning_context
+from daily_planning import build_planning_context, rule_based_daily_plan
 from overview_core import resolve_planner_workspace
 
 
 def render_daily_plan(tasks, settings, goals, today, deps, st_module):
     st_module.markdown("### Intelligent daily plan")
-    day = st_module.date_input("Planning date", value=today, key="daily_plan_date")
+    state = st_module.session_state
+    if "daily_plan_selected_date" not in state:
+        state["daily_plan_selected_date"] = state.get("daily_plan_date", today)
+        state["daily_plan_date_is_selected"] = state["daily_plan_selected_date"] != today
+    if not state.get("daily_plan_date_is_selected"):
+        state["daily_plan_selected_date"] = today
+    if state.get("daily_plan_date") != state["daily_plan_selected_date"]:
+        state["daily_plan_date"] = state["daily_plan_selected_date"]
+
+    def remember_date():
+        state["daily_plan_selected_date"] = state["daily_plan_date"]
+        state["daily_plan_date_is_selected"] = True
+
+    day = st_module.date_input("Planning date", key="daily_plan_date", on_change=remember_date)
     schedule = st_module.session_state.get("planner_session_schedule")
     workspace = resolve_planner_workspace(
         st_module.session_state.get("planner_workspace_mode", "Auto"), day,
@@ -27,7 +40,7 @@ def render_daily_plan(tasks, settings, goals, today, deps, st_module):
     st_module.caption(f"{workspace['mode']} · {workspace['reason']} · America/Denver. Recommendations do not change your records.")
     family = deps["expand_family_schedule_items"](
         deps["normalize_family_schedule_items"](settings.get("family_schedule_items") or []),
-        end_day=day, window_days=7,
+        end_day=day, window_days=8,
     )
     reminders = deps["normalize_quick_reminders"](settings.get("quick_reminders") or [])
     signature = json.dumps(
@@ -51,17 +64,19 @@ def render_daily_plan(tasks, settings, goals, today, deps, st_module):
             day, workspace, tasks, reminders, family, goals, history, settings.get("schedule_daily_capacity_minutes")
         )
         result, error = deps["generate_daily_plan"](context)
-        if error:
-            st_module.session_state["daily_plan_error"] = error
-            st_module.session_state.pop(state_key, None)
-        else:
-            st_module.session_state["daily_plan_error"] = ""
-            st_module.session_state[state_key] = {
-                "signature": signature, "context": context, "labels": labels,
-                "items": items, "conflicts": conflicts, "plan": result, "accepted": False,
-            }
-            for key in ("daily_plan_primary", "daily_plan_flexible", "daily_plan_delegate", "daily_plan_deferred"):
-                st_module.session_state.pop(key, None)
+        fallback = bool(error) or result is None
+        st_module.session_state["daily_plan_error"] = (
+            (error or "AI planning returned no plan.") + " Showing a rule-based plan instead."
+            if fallback else ""
+        )
+        st_module.session_state[state_key] = {
+            "signature": signature, "context": context, "labels": labels,
+            "items": items, "conflicts": conflicts,
+            "plan": rule_based_daily_plan(day, items) if fallback else result,
+            "source": "rule-based" if fallback else "AI", "accepted": False,
+        }
+        for key in ("daily_plan_primary", "daily_plan_flexible", "daily_plan_delegate", "daily_plan_deferred"):
+            st_module.session_state.pop(key, None)
     if st_module.session_state.get("daily_plan_error"):
         st_module.warning(st_module.session_state["daily_plan_error"])
     proposal = st_module.session_state.get(state_key)
@@ -76,9 +91,12 @@ def render_daily_plan(tasks, settings, goals, today, deps, st_module):
         item = labels[ref]
         return f"{item['title']} (#{item['id']})" if item["kind"] == "task" else item["title"]
 
-    st_module.caption("Recommendations are a draft until accepted; acceptance changes no records.")
+    source = proposal.get("source", "AI")
+    st_module.caption(f"{source.capitalize()} plan · Recommendations are a draft until accepted; acceptance changes no records.")
+    if plan.get("validation_warning"):
+        st_module.warning(plan["validation_warning"])
     st_module.write(f"Overview: {len([i for i in items if i['kind'] == 'task'])} outstanding tasks; available time is unknown. History can be incomplete.")
-    if proposal["context"]["truncated_items"]:
+    if source == "AI" and proposal["context"]["truncated_items"]:
         st_module.warning(f"{proposal['context']['truncated_items']} items were not sent to AI; review all deadlines below.")
     options = [i["ref"] for i in items if i["kind"] == "task"]
     selected = st_module.multiselect("Primary priorities (up to three)", options, default=plan["priorities"],
@@ -146,6 +164,8 @@ def render_daily_plan(tasks, settings, goals, today, deps, st_module):
             st_module.error("A priority cannot also be deferred. Adjust the priorities or regenerate the plan.")
         elif set(adjustments["flexible"]) & set(adjustments["deferred"]):
             st_module.error("A task cannot be both flexible and deferred. Adjust the recommendations.")
+        elif set(adjustments["delegate"]) & set(adjustments["deferred"]):
+            st_module.error("A task cannot be both a delegation candidate and deferred. Adjust the recommendations.")
         else:
             proposal["accepted"] = True
             proposal["accepted_adjustments"] = adjustments

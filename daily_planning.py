@@ -1,6 +1,7 @@
 """Privacy-minimized, review-only daily planning over existing records."""
 
 import json
+import re
 from datetime import date, datetime, time, timedelta
 
 from ai_workflows import OpenAI, OpenAIError
@@ -106,47 +107,86 @@ def build_planning_context(day, workspace, tasks, reminders, family, goals, hist
     return payload, local, items, conflicts
 
 
-def validate_daily_plan(text, context):
+def _validate_daily_plan(text, context):
+    if not isinstance(text, str):
+        return None, False
+    text = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*\n?(.*?)\s*```", text, flags=re.IGNORECASE | re.DOTALL)
+    if fenced:
+        text = fenced.group(1)
     try:
         payload = json.loads(text)
     except (ValueError, TypeError):
-        return None
+        return None, False
     if not isinstance(payload, dict):
-        return None
+        return None, False
     allowed = {item["ref"] for item in context["items"] if item["kind"] == "task"}
-    result = {}
-    for field in ("priorities", "flexible", "delegate", "deferred"):
-        values = payload.get(field)
-        if not isinstance(values, list) or any(not isinstance(v, str) or v not in allowed for v in values) or len(values) != len(set(values)):
-            return None
-        result[field] = values
     fixed_refs = {item["ref"] for item in context["items"] if item.get("fixed_today")}
-    if (len(result["priorities"]) > 3
-            or set(result["priorities"]) & set(result["deferred"])
-            or set(result["flexible"]) & set(result["deferred"])
-            or fixed_refs & (set(result["flexible"]) | set(result["delegate"]) | set(result["deferred"]))):
-        return None
-    blocks = payload.get("structure")
-    if not isinstance(blocks, list) or len(blocks) > 4:
-        return None
-    cleaned_blocks = []
+    discarded = False
+
+    def refs(values, forbidden=(), limit=None):
+        nonlocal discarded
+        if not isinstance(values, list):
+            discarded = True
+            return []
+        cleaned = []
+        for value in values:
+            ref = value.strip().upper() if isinstance(value, str) else None
+            if ref not in allowed or ref in forbidden or ref in cleaned or (limit is not None and len(cleaned) >= limit):
+                discarded = True
+                continue
+            cleaned.append(ref)
+        return cleaned
+
+    if not any(field in payload for field in ("priorities", "flexible", "delegate", "deferred", "structure")):
+        return None, False
+    result = {}
+    result["priorities"] = refs(payload.get("priorities", []), limit=3)
+    result["flexible"] = refs(payload.get("flexible", []), fixed_refs)
+    result["delegate"] = refs(payload.get("delegate", []), fixed_refs)
+    result["deferred"] = refs(
+        payload.get("deferred", []),
+        fixed_refs | set(result["priorities"]) | set(result["flexible"]) | set(result["delegate"]),
+    )
+    blocks = payload.get("structure", [])
+    if not isinstance(blocks, list):
+        discarded = True
+        blocks = []
+    result["structure"] = []
     structured = set()
     for block in blocks:
-        if not isinstance(block, dict) or block.get("period") not in ("morning", "afternoon", "evening", "flexible"):
-            return None
-        refs = block.get("tasks")
-        if not isinstance(refs, list) or any(not isinstance(ref, str) or ref not in allowed for ref in refs) or len(refs) != len(set(refs)):
-            return None
-        if set(refs) & (set(result["deferred"]) | fixed_refs):
-            return None
-        if structured.intersection(refs):
-            return None
-        structured.update(refs)
-        cleaned_blocks.append({"period": block["period"], "tasks": refs})
-    if len(structured) > 3:
-        return None
-    result["structure"] = cleaned_blocks
-    return result
+        period = block.get("period") if isinstance(block, dict) else None
+        period = period.strip().lower() if isinstance(period, str) else None
+        if period not in ("morning", "afternoon", "evening", "flexible") or len(result["structure"]) >= 4:
+            discarded = True
+            continue
+        block_refs = refs(block.get("tasks"), fixed_refs | set(result["deferred"]) | structured, 3 - len(structured))
+        if block_refs:
+            structured.update(block_refs)
+            result["structure"].append({"period": period, "tasks": block_refs})
+    if (allowed or discarded) and not any(result.values()):
+        return None, discarded
+    return result, discarded
+
+
+def validate_daily_plan(text, context):
+    return _validate_daily_plan(text, context)[0]
+
+
+def rule_based_daily_plan(day, items):
+    """Rank recorded tasks without assigning times, durations, or decisions."""
+    tasks = [item for item in items if item["kind"] == "task"]
+
+    def rank(item):
+        due = item.get("due")
+        urgency = 0 if due and due < day.isoformat() else 1 if due == day.isoformat() else 2
+        priority = {"high": 0, "medium": 1, "low": 2}.get(item.get("priority"), 3)
+        return urgency, priority, due or "9999-12-31", item["ref"]
+
+    return {
+        "priorities": [item["ref"] for item in sorted(tasks, key=rank)[:3]],
+        "flexible": [], "delegate": [], "deferred": [], "structure": [],
+    }
 
 
 def generate_daily_plan(context, ai_enabled_fn, ai_api_key_fn, ai_model_name_fn, openai_cls=OpenAI):
@@ -156,7 +196,7 @@ def generate_daily_plan(context, ai_enabled_fn, ai_api_key_fn, ai_model_name_fn,
         return None, "AI is unavailable. Your responsibilities have not changed."
     try:
         response = openai_cls(api_key=ai_api_key_fn()).chat.completions.create(
-            model=ai_model_name_fn(), temperature=0.2,
+            model=ai_model_name_fn(), temperature=0.2, response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": (
                     "You are DayAnchor's daily planning assistant. Return recommendations only, never create, modify, "
@@ -170,17 +210,24 @@ def generate_daily_plan(context, ai_enabled_fn, ai_api_key_fn, ai_model_name_fn,
                     "Choose flexible and delegation candidates conservatively; delegation is a suggestion, not an assignment. "
                     "Use broad periods only and at most three distinct tasks across the structure; "
                     "do not assign times or estimates, never put deferred or fixed work in structure. "
-                    "Return JSON only: {\"priorities\":[\"T1\"],\"flexible\":[],\"delegate\":[],\"deferred\":[],"
-                    "\"structure\":[{\"period\":\"morning|afternoon|evening|flexible\",\"tasks\":[\"T1\"]}]}. "
+                    "Return a JSON object with arrays priorities, flexible, delegate, deferred, and structure. "
+                    "Use only task refs from the context; do not put fixed tasks in flexible, delegate, deferred, "
+                    "or structure. A deferred task cannot be a priority, flexible, or a delegation candidate. "
+                    "Each structure item has a period of exactly one of morning, afternoon, evening, flexible, "
+                    "and a tasks array of task refs. Example: "
+                    "{\"priorities\":[\"T1\"],\"flexible\":[],\"delegate\":[],\"deferred\":[],"
+                    "\"structure\":[{\"period\":\"morning\",\"tasks\":[\"T1\"]}]}. "
                     "Use empty arrays where unsupported. Context:\n" + json.dumps(context)
                 )},
             ],
         )
         choices = getattr(response, "choices", None) or []
         text = getattr(getattr(choices[0], "message", None), "content", "") if choices else ""
-        plan = validate_daily_plan(text, context)
+        plan, discarded = _validate_daily_plan(text, context)
         if plan is None:
             return None, "AI returned an invalid plan. Your responsibilities have not changed."
+        if discarded:
+            plan["validation_warning"] = "Some invalid or conflicting AI recommendations were omitted; review the remaining plan."
         return plan, ""
     except (OpenAIError, OSError, ValueError, TypeError, RuntimeError):
         return None, "AI planning failed. Your responsibilities have not changed."

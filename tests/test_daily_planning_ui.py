@@ -1,8 +1,9 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 import socket
 
 import daily_planning
+import app_bootstrap
 from streamlit.testing.v1 import AppTest
 
 
@@ -93,5 +94,84 @@ def test_unavailable_ai_keeps_existing_records():
     app.button(key="daily_plan_generate").click().run()
     assert not app.exception
     assert any("unavailable" in warning.value for warning in app.warning)
+    assert any("Rule-based plan" in caption.value for caption in app.caption)
+    assert app.session_state["daily_plan_proposal"]["source"] == "rule-based"
+    assert app.session_state["daily_plan_proposal"]["plan"]["priorities"]
     assert len(app.session_state["records"]) == 2
-    assert "daily_plan_proposal" not in app.session_state
+    app.button(key="daily_plan_accept").click().run()
+    assert app.session_state["daily_plan_proposal"]["accepted"]
+    assert app.session_state["records"][0]["status"] == "todo"
+    app.run()
+    assert app.session_state["calls"] == 1
+
+
+def test_fallback_displays_existing_reminders_commitments_and_conflicts():
+    fallback_script = SCRIPT.replace(
+        'return {"priorities": ["T1"], "flexible": ["T2"], "deferred": [], "delegate": [], "structure": [{"period": "morning", "tasks": ["T1"]}]}, ""',
+        'return None, "AI is unavailable."',
+    ).replace(
+        'render_daily_plan(st.session_state.records, {}, [], date(2026, 9, 8), deps, st)',
+        '''render_daily_plan(st.session_state.records, {
+            "quick_reminders": [{"text": "Synthetic reminder", "remind_date": "2026-09-10"}],
+            "family_schedule_items": [
+                {"title": "Synthetic commitment A", "start_date": "2026-09-08", "start_time": "09:00"},
+                {"title": "Synthetic commitment B", "start_date": "2026-09-08", "start_time": "09:00"}
+            ]}, [], date(2026, 9, 8), deps, st)'''
+    )
+    app = AppTest.from_string(fallback_script).run()
+    app.button(key="daily_plan_generate").click().run()
+    assert not app.exception
+    assert any("Synthetic reminder" in element.value for element in app.markdown)
+    assert any("Synthetic commitment A" in element.value for element in app.markdown)
+    assert any("conflicts" in element.value for element in app.warning)
+
+
+def test_default_tracks_today_and_selected_date_drives_context_across_reruns():
+    script = SCRIPT.replace(
+        'if "calls" not in st.session_state: st.session_state.calls = 0',
+        'if "calls" not in st.session_state: st.session_state.calls = 0\n'
+        'if "today" not in st.session_state: st.session_state.today = date(2026, 9, 8)',
+    ).replace(
+        'st.session_state.calls += 1',
+        'st.session_state.calls += 1\n    st.session_state.generated_date = context["date"]',
+    ).replace(
+        '[], date(2026, 9, 8), deps, st)', '[], st.session_state.today, deps, st)'
+    )
+    app = AppTest.from_string(script).run()
+    assert app.date_input(key="daily_plan_date").value == date(2026, 9, 8)
+    app.session_state["today"] = date(2026, 9, 9)
+    app.run()
+    assert app.date_input(key="daily_plan_date").value == date(2026, 9, 9)
+    app.date_input(key="daily_plan_date").set_value(date(2026, 9, 12)).run()
+    app.session_state["today"] = date(2026, 9, 10)
+    app.run()
+    assert app.date_input(key="daily_plan_date").value == date(2026, 9, 12)
+    app.button(key="daily_plan_generate").click().run()
+    assert app.session_state["generated_date"] == "2026-09-12"
+    assert app.session_state["daily_plan_proposal"]["context"]["date"] == "2026-09-12"
+
+
+def test_selected_date_survives_widget_removal_and_return():
+    script = SCRIPT.replace(
+        'render_daily_plan(st.session_state.records, {}, [], date(2026, 9, 8), deps, st)',
+        'if st.session_state.get("show_planner", True):\n'
+        '    render_daily_plan(st.session_state.records, {}, [], date(2026, 9, 8), deps, st)',
+    )
+    app = AppTest.from_string(script).run()
+    app.date_input(key="daily_plan_date").set_value(date(2026, 9, 12)).run()
+    app.session_state["show_planner"] = False
+    app.run()
+    app.session_state["show_planner"] = True
+    app.run()
+    assert not app.exception
+    assert app.date_input(key="daily_plan_date").value == date(2026, 9, 12)
+
+
+def test_planner_today_uses_mountain_date_at_utc_midnight(monkeypatch):
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 10, 5, 0, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(app_bootstrap, "datetime", FrozenDateTime)
+    assert app_bootstrap.mountain_today() == date(2026, 12, 9)

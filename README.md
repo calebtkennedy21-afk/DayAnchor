@@ -55,6 +55,8 @@ Current capabilities include:
 
 On Planner, select a planning date and workspace, then choose **Generate daily
 plan**. Auto uses the recurring clinic schedule only after session confirmation.
+The date defaults to the current Mountain date and follows it until you choose
+a date; a chosen date stays selected for the session.
 Review the suggested priorities and broad time-of-day structure; adjust up to
 three priorities, flexible work, delegation candidates, and deferrals, then
 accept the plan for the current session. Acceptance does
@@ -72,6 +74,12 @@ model; all local deadline and urgency warnings remain visible. Missing activity
 history, durations, and actual availability are not inferred. Confirmed workday
 context does not imply a work shift or hours. Plans are session-only and are
 not generated on navigation or reruns.
+
+If AI is unavailable or its output is unusable, a labeled rule-based draft
+prioritizes recorded overdue and due-today tasks, then explicit priorities.
+The same review shows recorded reminders, commitments, and known conflicts.
+It does not invent time blocks or change records. Invalid individual AI
+recommendations are omitted with a warning.
 
 ## Brain Dump review
 
